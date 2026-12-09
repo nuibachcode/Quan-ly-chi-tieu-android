@@ -1,0 +1,113 @@
+# KẾ HOẠCH & TIẾN ĐỘ ỨNG DỤNG SMARTSPEND
+
+> Ghi chú: Phiên bản này **đã loại bỏ toàn bộ tính năng AI** theo yêu cầu của giảng viên
+> (không còn trợ lý AI, nhập liệu bằng giọng nói hay dự báo bằng mô hình AI).
+> Các tính năng thông minh còn lại đều được tính bằng **quy tắc nội bộ** của ứng dụng.
+
+## I. TÍNH NĂNG ĐÃ HOÀN THÀNH
+
+### 1. Kiến trúc & cơ sở dữ liệu
+- MVVM (Model – View – ViewModel) + Repository Pattern.
+- Room SQLite phiên bản 3, có migration 2 → 3, hỗ trợ Kotlin Coroutines & Flow.
+- Dữ liệu phản ứng thời gian thực, thao tác ghi dữ liệu được bọc trong transaction.
+- Tự động tạo dữ liệu mẫu khi cài mới, không ghi đè dữ liệu người dùng.
+
+### 2. FR01 – Quản lý giao dịch
+- Thêm giao dịch thu/chi kèm số tiền, danh mục, ví, ghi chú, ngày giao dịch.
+- Sửa giao dịch (số tiền, loại, danh mục, ví, ghi chú, ngày) và tự cân đối lại số dư ví.
+- Xóa giao dịch có xác nhận, hoàn trả đúng số dư.
+- Tìm kiếm theo ghi chú, danh mục, tên ví.
+- Kiểm tra số dư ví trước khi thêm khoản chi.
+
+### 3. FR02 – Quản lý đa ví
+- Nhiều ví: tiền mặt, ngân hàng, ví điện tử…
+- Thẻ tổng tài sản, thu/chi trong tháng, danh sách ví trực quan.
+- Thêm ví mới với số dư ban đầu.
+
+### 4. FR03 – Chuyển tiền giữa các ví
+- Kiểm tra số dư ví nguồn, cập nhật số dư hai ví.
+- Ghi lịch sử dưới dạng giao dịch nội bộ.
+- Giao dịch chuyển tiền **không** bị tính vào tổng thu/chi hay hạn mức ngân sách.
+
+### 5. FR04 – Quét hóa đơn (OCR trên thiết bị)
+- Chụp ảnh hoặc chọn ảnh hóa đơn từ thư viện.
+- Google ML Kit Text Recognition xử lý offline trên thiết bị.
+- Tự trích xuất số tiền, gợi ý danh mục và ghi chú.
+- **Không dùng AI tạo sinh, không gửi dữ liệu lên Internet.**
+
+### 6. FR05 – Thống kê & biểu đồ
+- Biểu đồ Donut tương tác (chạm để xem số tiền/ tỷ lệ).
+- Biểu đồ cột xếp hạng các khoản chi lớn nhất.
+- Thẻ thu nhập, chi tiêu, chênh lệch và thanh cân đối dòng tiền **theo đúng tháng hiện tại**.
+
+### 7. FR06 – Quản lý ngân sách
+- Đặt hạn mức theo danh mục.
+- Cảnh báo khi đạt 80% hạn mức và khi vượt hạn mức.
+- Tổng hợp hạn mức toàn bộ danh mục.
+
+### 8. FR07 – Bộ lọc thời gian
+- Hôm nay / Tuần này / Tháng này / Tất cả.
+
+### 9. FR08 – Khóa ứng dụng
+- Mã PIN 4 chữ số, màn hình khóa riêng.
+- Tự khóa lại khi ứng dụng ở nền quá 60 giây.
+- Đổi PIN, tắt khóa trong Cài đặt.
+
+### 10. FR09 – Giao diện Sáng / Tối
+- Chuyển đổi Light/Dark Mode tức thì, lưu lựa chọn.
+- Bảng màu thương hiệu mới, typography và shape đồng bộ.
+
+### 11. FR10 – Xuất báo cáo CSV
+- Xuất toàn bộ giao dịch ra CSV UTF-8 có BOM (mở bằng Excel không lỗi font).
+- Escape dữ liệu chuẩn CSV, chia sẻ qua Zalo, Gmail, Drive…
+
+### 12. FR11 – Nhắc nhở hàng ngày
+- Thông báo lúc 20:00 mỗi ngày bằng AlarmManager + BroadcastReceiver.
+- Xin quyền thông báo trên Android 13+.
+- Tự đặt lại báo thức sau khi khởi động lại máy (BootReceiver).
+
+### 13. FR12 – Sao lưu & khôi phục
+- Sao lưu file `.db` (có WAL checkpoint) và chia sẻ ra ngoài.
+- Khôi phục từ file `.db`, kiểm tra header SQLite trước khi ghi đè.
+- Khôi phục dữ liệu mẫu khi cần.
+
+### 14. FR15 – Cảnh báo chi tiêu (quy tắc nội bộ)
+- Dự báo chi tiêu cuối tháng theo tốc độ chi hiện tại.
+- Cảnh báo sắp chạm / đã vượt hạn mức.
+- Cảnh báo khi dự báo chi vượt thu nhập.
+- **Không sử dụng AI**, toàn bộ tính bằng công thức trong ứng dụng.
+
+### 15. FR16 – Mở khóa sinh trắc học
+- Vân tay / khuôn mặt qua Android BiometricPrompt.
+- Chỉ bật được khi đã đặt PIN và thiết bị hỗ trợ.
+
+### 16. FR17 – Mục tiêu tiết kiệm
+- Tạo mục tiêu, số tiền cần tích lũy, hạn hoàn thành.
+- Thanh tiến độ %, nạp thêm tiết kiệm, đánh dấu hoàn thành.
+
+### 17. FR18 – Giao dịch định kỳ
+- Tự động ghi nhận khoản lặp lại hàng tháng khi mở ứng dụng và đã tới ngày hẹn.
+- Bật/tắt, xóa, chỉ ghi tối đa một lần mỗi tháng.
+- Ví dụ: tiền trọ, internet, lương.
+
+### 18. FR19 – Sổ nợ & cho vay
+- Theo dõi cho vay / đi vay, người liên quan, số tiền, ngày hẹn trả.
+- Tổng hợp chênh lệch, đánh dấu đã trả, mở lại, xóa.
+
+### 19. FR20 – Widget màn hình chính
+- Hiển thị tổng số dư và chi tiêu tháng.
+- Nút “+ Thêm” mở thẳng màn hình thêm giao dịch.
+- Tự cập nhật định kỳ và khi ứng dụng đóng.
+
+## II. KIỂM THỬ & ĐÓNG GÓI
+- `./gradlew assembleDebug` build thành công.
+- `./gradlew lintDebug` kiểm tra tĩnh (xem báo cáo trong `app/build/reports/lint-results-debug.html`).
+- Đóng gói APK debug: `app/build/outputs/apk/debug/app-debug.apk`.
+
+## III. CÁC TÍNH NĂNG ĐÃ LOẠI BỎ THEO YÊU CẦU
+| Tính năng | Trạng thái |
+| :--- | :--- |
+| Trợ lý Chatbot AI tài chính | Đã loại bỏ |
+| Thêm giao dịch bằng giọng nói (AI) | Đã loại bỏ |
+| Phân tích hành vi bằng mô hình AI | Đã loại bỏ (thay bằng quy tắc nội bộ) |
+| Mọi nhãn “AI” trong giao diện | Đã loại bỏ |

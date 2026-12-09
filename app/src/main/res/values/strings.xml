@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">SmartSpend</string>
+    <string name="widget_app_name">SmartSpend</string>
+    <string name="widget_add">+ Thêm</string>
+    <string name="widget_total_balance">Tổng số dư</string>
+    <string name="widget_balance_placeholder">0 đ</string>
+    <string name="widget_month_expense_placeholder">Chi tháng này: 0 đ</string>
+</resources>

@@ -17,27 +17,13 @@ interface TransactionDao {
             t.id, t.amount, t.type, t.categoryId, 
             c.name AS categoryName, c.iconName AS categoryIcon, c.colorHex AS categoryColor,
             t.walletId, w.name AS walletName,
-            t.timestamp, t.note, t.receiptImagePath, t.isTransfer
+            t.timestamp, t.note, t.receiptImagePath, t.isTransfer, t.transferGroupId
         FROM transactions t
         INNER JOIN categories c ON t.categoryId = c.id
         INNER JOIN wallets w ON t.walletId = w.id
         ORDER BY t.timestamp DESC
     """)
     fun getAllTransactionsWithDetails(): Flow<List<TransactionWithDetails>>
-
-    @Query("""
-        SELECT 
-            t.id, t.amount, t.type, t.categoryId, 
-            c.name AS categoryName, c.iconName AS categoryIcon, c.colorHex AS categoryColor,
-            t.walletId, w.name AS walletName,
-            t.timestamp, t.note, t.receiptImagePath, t.isTransfer
-        FROM transactions t
-        INNER JOIN categories c ON t.categoryId = c.id
-        INNER JOIN wallets w ON t.walletId = w.id
-        WHERE t.timestamp >= :startTime AND t.timestamp <= :endTime
-        ORDER BY t.timestamp DESC
-    """)
-    fun getTransactionsByTimeRange(startTime: Long, endTime: Long): Flow<List<TransactionWithDetails>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(transaction: TransactionEntity): Long
@@ -64,18 +50,21 @@ interface TransactionDao {
 
     @Query("""
         SELECT SUM(amount) FROM transactions 
-        WHERE type = 'INCOME' AND isTransfer = 0 AND timestamp >= :startTime AND timestamp < :endTime
-    """)
-    suspend fun getTotalIncomeOnce(startTime: Long, endTime: Long): Double?
-
-    @Query("""
-        SELECT SUM(amount) FROM transactions 
         WHERE type = 'EXPENSE' AND isTransfer = 0 AND timestamp >= :startTime AND timestamp < :endTime
     """)
     suspend fun getTotalExpenseOnce(startTime: Long, endTime: Long): Double?
 
-    @Query("SELECT COUNT(*) FROM transactions")
-    suspend fun getTransactionCount(): Int
+    @Query("SELECT * FROM transactions WHERE id = :id")
+    suspend fun getById(id: Long): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE transferGroupId = :groupId")
+    suspend fun getByTransferGroup(groupId: String): List<TransactionEntity>
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE walletId = :walletId")
+    suspend fun countByWallet(walletId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE categoryId = :categoryId")
+    suspend fun countByCategory(categoryId: Long): Int
 
     @Query("DELETE FROM transactions")
     suspend fun deleteAllTransactions()

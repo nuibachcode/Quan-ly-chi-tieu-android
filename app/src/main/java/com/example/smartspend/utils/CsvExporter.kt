@@ -6,73 +6,73 @@ import androidx.core.content.FileProvider
 import com.example.smartspend.data.local.entity.TransactionType
 import com.example.smartspend.data.local.entity.TransactionWithDetails
 import java.io.File
-import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+/** Xuất báo cáo CSV (FR10). */
 object CsvExporter {
 
-    fun exportAndShareTransactions(
+    private const val UTF8_BOM = "\uFEFF"
+
+    /** Ghi file CSV trên luồng IO và trả về Intent chia sẻ. */
+    suspend fun createReport(
         context: Context,
         transactions: List<TransactionWithDetails>
-    ) {
-        val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
-        val fileName = "SmartSpend_BaoCao_${sdf.format(Date())}.csv"
-
-        val exportDir = File(context.cacheDir, "exports")
-        if (!exportDir.exists()) exportDir.mkdirs()
-
-        val file = File(exportDir, fileName)
-
-        FileOutputStream(file).use { fos ->
-            // BOM UTF-8 để Excel đọc đúng tiếng Việt
-            fos.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-
-            val header = listOf(
-                "Mã GD", "Thời gian", "Loại giao dịch", "Danh mục",
-                "Số tiền (VNĐ)", "Ví tài khoản", "Ghi chú"
-            )
-            fos.write(header.joinToString(",") { escapeCsv(it) }.plus("\r\n").toByteArray(Charsets.UTF_8))
-
-            transactions.forEach { tx ->
-                val typeStr = when {
-                    tx.isTransfer -> "Chuyển tiền nội bộ"
-                    tx.type == TransactionType.INCOME -> "Thu nhập"
-                    else -> "Chi tiêu"
-                }
-                val row = listOf(
-                    tx.id.toString(),
-                    Formatters.dateTime(tx.timestamp),
-                    typeStr,
-                    tx.categoryName,
-                    tx.amount.toLong().toString(),
-                    tx.walletName,
-                    tx.note
-                )
-                fos.write(row.joinToString(",") { escapeCsv(it) }.plus("\r\n").toByteArray(Charsets.UTF_8))
-            }
+    ): Intent = withContext(Dispatchers.IO) {
+        val directory = File(context.cacheDir, "exports").apply {
+            deleteRecursively()
+            mkdirs()
         }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val file = File(directory, "SmartSpend_BaoCao_$stamp.csv")
+        file.writeText(buildCsv(transactions), Charsets.UTF_8)
 
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file
-        )
-
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        Intent(Intent.ACTION_SEND).apply {
             type = "text/csv"
             putExtra(Intent.EXTRA_SUBJECT, "Báo cáo chi tiêu SmartSpend")
             putExtra(Intent.EXTRA_TEXT, "Báo cáo được xuất từ ứng dụng SmartSpend")
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-
-        context.startActivity(Intent.createChooser(shareIntent, "Chia sẻ báo cáo qua"))
     }
 
-    private fun escapeCsv(value: String): String {
-        val sanitized = value.replace("\r", " ").replace("\n", " ")
-        return "\"" + sanitized.replace("\"", "\"\"") + "\""
+    /** Nội dung CSV có BOM để Excel nhận đúng UTF-8. */
+    fun buildCsv(transactions: List<TransactionWithDetails>): String = buildString {
+        append(UTF8_BOM)
+        appendRow(
+            "Mã GD", "Thời gian", "Loại giao dịch", "Danh mục",
+            "Số tiền (VNĐ)", "Ví tài khoản", "Ghi chú"
+        )
+        transactions.forEach { tx ->
+            appendRow(
+                tx.id.toString(),
+                Formatters.dateTime(tx.timestamp),
+                when {
+                    tx.isTransfer && tx.type == TransactionType.INCOME -> "Nội bộ (vào ví)"
+                    tx.isTransfer -> "Nội bộ (ra khỏi ví)"
+                    tx.type == TransactionType.INCOME -> "Thu nhập"
+                    else -> "Chi tiêu"
+                },
+                tx.categoryName,
+                tx.amount.toLong().toString(),
+                tx.walletName,
+                tx.note
+            )
+        }
+    }
+
+    private fun StringBuilder.appendRow(vararg cells: String) {
+        append(cells.joinToString(",", transform = ::escapeCell)).append("\r\n")
+    }
+
+    private fun escapeCell(value: String): String {
+        val singleLine = value.replace(Regex("[\r\n]+"), " ")
+        // Excel coi ô bắt đầu bằng các ký tự này là công thức (CSV injection)
+        val safe = if (singleLine.firstOrNull() in setOf('=', '+', '-', '@', '\t')) "'$singleLine" else singleLine
+        return "\"" + safe.replace("\"", "\"\"") + "\""
     }
 }

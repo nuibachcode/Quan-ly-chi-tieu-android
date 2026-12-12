@@ -1,6 +1,10 @@
 package com.example.smartspend.ui.theme
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+
+val LocalDarkTheme = staticCompositionLocalOf { false }
 
 // Bảng màu thương hiệu SmartSpend
 val PrimaryGreen = Color(0xFF0E7C66)
@@ -11,6 +15,20 @@ val AccentBlue = Color(0xFF2F6FED)
 val AccentAmber = Color(0xFFF59E0B)
 val ExpenseRed = Color(0xFFE5484D)
 val IncomeGreen = Color(0xFF12805C)
+
+/** Xanh thu nhập dùng cho chữ và biểu tượng: bản sáng hơn ở nền tối để đủ tương phản. */
+val incomeColor: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF4FC59B) else IncomeGreen
+
+/** Đỏ chi tiêu dùng cho chữ và biểu tượng, có bản sáng hơn cho nền tối. */
+val expenseColor: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFFFF8A8D) else Color(0xFFC9353A)
+
+// Cặp màu thu/chi trên biểu đồ: xanh dương - cam để người mù màu đỏ/lục vẫn phân biệt được
+val chartIncome: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF338CED) else Color(0xFF257DE0)
+val chartExpense: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFFE76624) else Color(0xFFF47230)
 val TransferGray = Color(0xFF607D8B)
 
 val DarkBackground = Color(0xFF0B1412)

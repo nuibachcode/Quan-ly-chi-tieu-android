@@ -1,8 +1,10 @@
 package com.example.smartspend.ui.screens
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -10,12 +12,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,19 +28,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.smartspend.data.local.entity.TransactionType
 import com.example.smartspend.data.local.entity.TransactionWithDetails
 import com.example.smartspend.data.local.entity.WalletEntity
+import com.example.smartspend.domain.InsightLevel
+import com.example.smartspend.ui.components.AnimatedMoney
+import com.example.smartspend.ui.components.MoneyTextField
+import com.example.smartspend.ui.components.animatedProgress
+import com.example.smartspend.ui.components.pressScale
+import com.example.smartspend.ui.components.rememberEntrance
+import com.example.smartspend.ui.components.slideOnReorder
 import com.example.smartspend.ui.theme.*
+import com.example.smartspend.ui.theme.expenseColor
+import com.example.smartspend.ui.theme.incomeColor
 import com.example.smartspend.ui.viewmodel.ExpenseViewModel
-import com.example.smartspend.ui.viewmodel.InsightLevel
 import com.example.smartspend.utils.CsvExporter
 import com.example.smartspend.utils.Formatters
 import java.util.Calendar
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -58,11 +69,14 @@ fun HomeScreen(
     val categories by viewModel.categories.collectAsState()
     val spendingInsight by viewModel.spendingInsight.collectAsState()
     val goals by viewModel.savingsGoals.collectAsState()
+    val entrance = rememberEntrance(ready = goals.isNotEmpty())
 
     LaunchedEffect(totalBalance, monthExpense) {
         com.example.smartspend.widget.SmartSpendWidgetProvider.refresh(context.applicationContext)
     }
 
+    val scope = rememberCoroutineScope()
+    var walletToEdit by remember { mutableStateOf<WalletEntity?>(null) }
     var showAddWalletDialog by remember { mutableStateOf(false) }
     var showTransferDialog by remember { mutableStateOf(false) }
     var transactionToDelete by remember { mutableStateOf<TransactionWithDetails?>(null) }
@@ -100,24 +114,31 @@ fun HomeScreen(
                         text = "SmartSpend",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.ExtraBold,
-                        color = PrimaryGreen
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = {
-                            val data = if (allTransactions.isEmpty()) emptyList() else allTransactions
-                            if (data.isEmpty()) {
+                            if (allTransactions.isEmpty()) {
                                 Toast.makeText(context, "Không có dữ liệu giao dịch để xuất!", Toast.LENGTH_SHORT).show()
                             } else {
-                                CsvExporter.exportAndShareTransactions(context, data)
+                                scope.launch {
+                                    runCatching { CsvExporter.createReport(context, allTransactions) }
+                                        .onSuccess {
+                                            context.startActivity(Intent.createChooser(it, "Chia sẻ báo cáo qua"))
+                                        }
+                                        .onFailure {
+                                            Toast.makeText(context, "Không thể xuất báo cáo", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
                             }
                         }
                     ) {
                         Icon(
                             imageVector = Icons.Default.Share,
                             contentDescription = "Xuất báo cáo",
-                            tint = PrimaryGreen
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                     Box(
@@ -130,7 +151,7 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.Default.AccountBalanceWallet,
                             contentDescription = "Wallet",
-                            tint = PrimaryGreen
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -141,7 +162,7 @@ fun HomeScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { viewModel.updateSearchQuery(it) },
-                placeholder = { Text("Tìm giao dịch, ghi chú, danh mục...") },
+                placeholder = { Text("Tìm ghi chú, danh mục, ví", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = {
                     Icon(
                         Icons.Default.Search,
@@ -190,12 +211,7 @@ fun HomeScreen(
                             fontSize = 13.sp
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = Formatters.moneyWithUnit(totalBalance),
-                            color = Color.White,
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        AnimatedMoney(value = totalBalance, fontSize = 32.sp, color = Color.White)
                         Spacer(modifier = Modifier.height(20.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -261,7 +277,7 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${wallets.size} ví",
+                        text = "${wallets.size} ví • chạm để sửa",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -269,7 +285,7 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(wallets, key = { it.id }) { wallet ->
-                        WalletCard(wallet = wallet)
+                        WalletCard(wallet = wallet, onClick = { walletToEdit = wallet })
                     }
                 }
             }
@@ -313,7 +329,7 @@ fun HomeScreen(
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         LinearProgressIndicator(
-                            progress = { activeGoal.progress },
+                            progress = animatedProgress(activeGoal.progress, entrance),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp)
@@ -410,17 +426,18 @@ fun HomeScreen(
         } else {
             items(transactions, key = { it.id }) { item ->
                 TransactionRowItem(
+                    modifier = slideOnReorder(),
                     transaction = item,
                     onItemClick = {
                         if (item.isTransfer) {
-                            Toast.makeText(context, "Giao dịch chuyển tiền nội bộ không thể chỉnh sửa.", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Giao dịch nội bộ không sửa được, hãy xóa và tạo lại.", Toast.LENGTH_SHORT).show()
                         } else {
                             transactionToEdit = item
                         }
                     },
                     onDeleteClick = {
-                        if (item.isTransfer) {
-                            Toast.makeText(context, "Không thể xóa riêng một chiều của giao dịch chuyển tiền.", Toast.LENGTH_SHORT).show()
+                        if (item.isTransfer && item.transferGroupId == null) {
+                            Toast.makeText(context, "Khoản này thuộc mục tiêu hoặc sổ nợ, hãy xử lý ở tab Kế hoạch.", Toast.LENGTH_SHORT).show()
                         } else {
                             transactionToDelete = item
                         }
@@ -440,7 +457,7 @@ fun HomeScreen(
             onDismiss = { transactionToEdit = null },
             onConfirm = { newAmount, newType, newCatId, newWalletId, newNote, newTimestamp ->
                 viewModel.updateTransaction(
-                    oldTransaction = tx,
+                    id = tx.id,
                     newAmount = newAmount,
                     newType = newType,
                     newCategoryId = newCatId,
@@ -449,7 +466,6 @@ fun HomeScreen(
                     newTimestamp = newTimestamp
                 )
                 transactionToEdit = null
-                Toast.makeText(context, "Đã cập nhật giao dịch!", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -460,7 +476,11 @@ fun HomeScreen(
             title = { Text("Xóa giao dịch?") },
             text = {
                 Text(
-                    "Giao dịch '${tx.categoryName} - ${Formatters.moneyWithUnit(tx.amount)}' sẽ bị xóa và số tiền được hoàn lại vào ví '${tx.walletName}'."
+                    if (tx.isTransfer) {
+                        "Lần chuyển ${Formatters.moneyWithUnit(tx.amount)} sẽ bị hủy ở cả hai ví và số dư trở về như trước."
+                    } else {
+                        "Giao dịch '${tx.categoryName} - ${Formatters.moneyWithUnit(tx.amount)}' sẽ bị xóa và số dư ví '${tx.walletName}' được tính lại."
+                    }
                 )
             },
             confirmButton = {
@@ -468,9 +488,8 @@ fun HomeScreen(
                     onClick = {
                         viewModel.deleteTransaction(tx)
                         transactionToDelete = null
-                        Toast.makeText(context, "Đã xóa giao dịch và hoàn số dư!", Toast.LENGTH_SHORT).show()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = ExpenseRed)
+                    colors = ButtonDefaults.buttonColors(containerColor = ExpenseRed, contentColor = Color.White)
                 ) { Text("Xóa") }
             },
             dismissButton = {
@@ -485,7 +504,22 @@ fun HomeScreen(
             onConfirm = { name, balance ->
                 viewModel.addWallet(name, balance)
                 showAddWalletDialog = false
-                Toast.makeText(context, "Đã thêm ví '$name'!", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    walletToEdit?.let { wallet ->
+        EditWalletDialog(
+            wallet = wallet,
+            countTransactions = { viewModel.countWalletTransactions(wallet.id) },
+            onDismiss = { walletToEdit = null },
+            onRename = { name ->
+                viewModel.renameWallet(wallet.id, name)
+                walletToEdit = null
+            },
+            onDelete = {
+                viewModel.deleteWallet(wallet)
+                walletToEdit = null
             }
         )
     }
@@ -497,7 +531,6 @@ fun HomeScreen(
             onConfirm = { fromWalletId, toWalletId, amount, note ->
                 viewModel.transferBetweenWallets(fromWalletId, toWalletId, amount, note)
                 showTransferDialog = false
-                Toast.makeText(context, "Chuyển tiền thành công!", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -529,11 +562,11 @@ private fun SummaryPill(
 }
 
 @Composable
-private fun SpendingInsightCard(insight: com.example.smartspend.ui.viewmodel.SpendingInsight) {
+private fun SpendingInsightCard(insight: com.example.smartspend.domain.SpendingInsight) {
     val color = when (insight.level) {
-        InsightLevel.POSITIVE -> IncomeGreen
+        InsightLevel.POSITIVE -> incomeColor
         InsightLevel.WARNING -> AccentAmber
-        InsightLevel.DANGER -> ExpenseRed
+        InsightLevel.DANGER -> expenseColor
     }
     val icon = when (insight.level) {
         InsightLevel.POSITIVE -> Icons.Default.Lightbulb
@@ -569,12 +602,14 @@ private fun QuickAction(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp,
-        modifier = modifier
+        modifier = modifier.pressScale(interactionSource)
     ) {
         Column(
             modifier = Modifier.padding(vertical = 12.dp),
@@ -587,7 +622,7 @@ private fun QuickAction(
                     .background(PrimaryGreen.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = PrimaryGreen, modifier = Modifier.size(19.dp))
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -596,13 +631,18 @@ private fun QuickAction(
 }
 
 @Composable
-fun WalletCard(wallet: WalletEntity) {
+fun WalletCard(wallet: WalletEntity, onClick: () -> Unit = {}) {
     val color = parseWalletColor(wallet.colorHex)
+    val interactionSource = remember { MutableInteractionSource() }
     Card(
+        onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier.width(178.dp)
+        modifier = Modifier
+            .width(178.dp)
+            .pressScale(interactionSource)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -625,7 +665,8 @@ fun WalletCard(wallet: WalletEntity) {
                     text = wallet.name,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -633,7 +674,7 @@ fun WalletCard(wallet: WalletEntity) {
                 text = Formatters.moneyWithUnit(wallet.balance),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (wallet.balance < 0) ExpenseRed else PrimaryGreen
+                color = if (wallet.balance < 0) expenseColor else MaterialTheme.colorScheme.primary
             )
             Text(
                 text = "Số dư hiện tại",
@@ -648,18 +689,19 @@ fun WalletCard(wallet: WalletEntity) {
 fun TransactionRowItem(
     transaction: TransactionWithDetails,
     onItemClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onDeleteClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val isExpense = transaction.type == TransactionType.EXPENSE
     val isTransfer = transaction.isTransfer
     val accent = when {
         isTransfer -> TransferGray
-        isExpense -> ExpenseRed
-        else -> IncomeGreen
+        isExpense -> expenseColor
+        else -> incomeColor
     }
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable { onItemClick() },
         shape = RoundedCornerShape(16.dp),
@@ -682,17 +724,20 @@ fun TransactionRowItem(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (isTransfer) Icons.Default.SwapHoriz else getCategoryIcon(transaction.categoryIcon),
+                        imageVector = getCategoryIcon(transaction.categoryIcon),
                         contentDescription = transaction.categoryName,
                         tint = accent,
                         modifier = Modifier.size(22.dp)
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Column {
+                Column(modifier = Modifier.padding(end = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = if (isTransfer) "Chuyển tiền nội bộ" else transaction.categoryName,
+                            text = transaction.categoryName,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -715,7 +760,8 @@ fun TransactionRowItem(
                         text = if (transaction.note.isNotBlank()) "${transaction.note} • ${transaction.walletName}" else transaction.walletName,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = Formatters.dateTime(transaction.timestamp),
@@ -734,8 +780,8 @@ fun TransactionRowItem(
                 Spacer(modifier = Modifier.width(4.dp))
                 IconButton(onClick = onDeleteClick, modifier = Modifier.size(32.dp)) {
                     Icon(
-                        imageVector = if (isTransfer) Icons.Default.Lock else Icons.Default.Close,
-                        contentDescription = "Delete",
+                        imageVector = if (isTransfer && transaction.transferGroupId == null) Icons.Default.Lock else Icons.Default.Close,
+                        contentDescription = "Xóa giao dịch",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                         modifier = Modifier.size(15.dp)
                     )
@@ -767,14 +813,10 @@ fun AddWalletDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                MoneyTextField(
                     value = balanceText,
-                    onValueChange = { if (it.all { c -> c.isDigit() }) balanceText = it },
-                    label = { Text("Số dư ban đầu (VNĐ)") },
-                    placeholder = { Text("0") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = { balanceText = it },
+                    label = "Số dư ban đầu (VNĐ)"
                 )
             }
         },
@@ -788,8 +830,64 @@ fun AddWalletDialog(
                     val balance = balanceText.toDoubleOrNull() ?: 0.0
                     onConfirm(walletName.trim(), balance)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) { Text("Tạo ví") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
+    )
+}
+
+/** Đổi tên hoặc xóa ví. Việc xóa phải bấm hai lần và nói rõ bao nhiêu giao dịch sẽ mất theo. */
+@Composable
+private fun EditWalletDialog(
+    wallet: WalletEntity,
+    countTransactions: suspend () -> Int,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit,
+    onDelete: () -> Unit
+) {
+    var name by remember { mutableStateOf(wallet.name) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    var transactionCount by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(wallet.id) { transactionCount = countTransactions() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (confirmingDelete) "Xóa ví '${wallet.name}'?" else "Sửa ví", fontWeight = FontWeight.Bold) },
+        text = {
+            if (confirmingDelete) {
+                Text(
+                    "Số dư ${Formatters.moneyWithUnit(wallet.balance)} cùng ${transactionCount ?: 0} giao dịch " +
+                        "và các khoản định kỳ của ví này sẽ bị xóa vĩnh viễn. Thống kê các tháng trước cũng thay đổi theo."
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Tên ví") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(onClick = { confirmingDelete = true }, enabled = transactionCount != null) {
+                        Text("Xóa ví này", color = expenseColor)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (confirmingDelete) {
+                Button(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.buttonColors(containerColor = ExpenseRed, contentColor = Color.White)
+                ) { Text("Xóa vĩnh viễn") }
+            } else {
+                Button(
+                    onClick = { onRename(name.trim()) },
+                    enabled = name.isNotBlank() && name.trim() != wallet.name,
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
+                ) { Text("Lưu") }
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
     )
@@ -808,6 +906,7 @@ fun getCategoryIcon(iconName: String): ImageVector {
         "TrendingUp" -> Icons.AutoMirrored.Filled.TrendingUp
         "SwapHoriz" -> Icons.Default.SwapHoriz
         "Savings" -> Icons.Default.Savings
+        "Handshake" -> Icons.Default.Handshake
         "Laptop" -> Icons.Default.Laptop
         "Flight" -> Icons.Default.Flight
         "School" -> Icons.Default.School
@@ -892,13 +991,10 @@ fun EditTransactionDialog(
                     )
                 }
 
-                OutlinedTextField(
+                MoneyTextField(
                     value = amountText,
-                    onValueChange = { if (it.all { c -> c.isDigit() }) amountText = it },
-                    label = { Text("Số tiền (VNĐ)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = { amountText = it },
+                    label = "Số tiền (VNĐ)"
                 )
 
                 OutlinedTextField(
@@ -912,7 +1008,8 @@ fun EditTransactionDialog(
                 DatePickerField(
                     label = "Ngày giao dịch",
                     selectedMillis = timestamp,
-                    onSelect = { timestamp = it ?: timestamp }
+                    allowFuture = false,
+                    onSelect = { timestamp = it }
                 )
 
                 Text("Ví", style = MaterialTheme.typography.labelLarge)
@@ -972,7 +1069,7 @@ fun EditTransactionDialog(
                     }
                     onConfirm(amount, selectedType, selectedCategoryId, selectedWalletId, note.trim(), timestamp)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) { Text("Lưu thay đổi") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
@@ -1036,13 +1133,10 @@ fun TransferMoneyDialog(
                     }
                 }
 
-                OutlinedTextField(
+                MoneyTextField(
                     value = amountText,
-                    onValueChange = { if (it.all { c -> c.isDigit() }) amountText = it },
-                    label = { Text("Số tiền chuyển (VNĐ)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = { amountText = it },
+                    label = "Số tiền chuyển (VNĐ)"
                 )
 
                 OutlinedTextField(
@@ -1069,7 +1163,7 @@ fun TransferMoneyDialog(
                     }
                     onConfirm(fromWalletId, toWalletId, amount, note.trim())
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) { Text("Xác nhận chuyển") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }

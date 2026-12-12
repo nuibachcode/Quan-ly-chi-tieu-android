@@ -26,6 +26,9 @@ interface RecurringTransactionDao {
     @Delete
     suspend fun deleteRecurring(recurring: RecurringTransactionEntity)
 
+    @Query("SELECT COUNT(*) FROM recurring_transactions WHERE categoryId = :categoryId")
+    suspend fun countByCategory(categoryId: Long): Int
+
     @Query("DELETE FROM recurring_transactions")
     suspend fun deleteAllRecurring()
 }

@@ -23,6 +23,9 @@ interface SavingsGoalDao {
     @Delete
     suspend fun deleteGoal(goal: SavingsGoalEntity)
 
+    @Query("SELECT * FROM savings_goals WHERE id = :id")
+    suspend fun getById(id: Long): SavingsGoalEntity?
+
     @Query("DELETE FROM savings_goals")
     suspend fun deleteAllGoals()
 }

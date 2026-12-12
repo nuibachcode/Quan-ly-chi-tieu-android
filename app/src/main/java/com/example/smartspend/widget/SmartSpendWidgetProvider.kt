@@ -9,12 +9,13 @@ import android.widget.RemoteViews
 import com.example.smartspend.MainActivity
 import com.example.smartspend.R
 import com.example.smartspend.data.local.AppDatabase
+import com.example.smartspend.utils.DateUtils
 import com.example.smartspend.utils.Formatters
+import com.example.smartspend.utils.PinManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.util.Calendar
 
 /**
  * Widget màn hình chính (FR20): hiển thị tổng số dư, chi tiêu tháng
@@ -31,32 +32,21 @@ class SmartSpendWidgetProvider : AppWidgetProvider() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             try {
-                val db = AppDatabase.getDatabase(context.applicationContext, scope)
+                val db = AppDatabase.getDatabase(context.applicationContext)
                 val balance = db.walletDao().getTotalBalanceOnce()
 
-                val now = Calendar.getInstance()
-                val startOfMonth = Calendar.getInstance().apply {
-                    set(Calendar.DAY_OF_MONTH, 1)
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                val endOfMonth = Calendar.getInstance().apply {
-                    set(Calendar.DAY_OF_MONTH, now.getActualMaximum(Calendar.DAY_OF_MONTH))
-                    set(Calendar.HOUR_OF_DAY, 23)
-                    set(Calendar.MINUTE, 59)
-                    set(Calendar.SECOND, 59)
-                    set(Calendar.MILLISECOND, 999)
-                }.timeInMillis
-                val monthExpense = db.transactionDao().getTotalExpenseOnce(startOfMonth, endOfMonth) ?: 0.0
+                val monthExpense = db.transactionDao()
+                    .getTotalExpenseOnce(DateUtils.startOfMonth(), DateUtils.startOfMonth(offset = 1)) ?: 0.0
+                // Đã đặt khóa thì không để lộ số tiền ngoài màn hình chính
+                val isProtected = PinManager(context).isEnabled
+                fun display(value: Double) = if (isProtected) "••••••" else Formatters.moneyWithUnit(value)
 
                 appWidgetIds.forEach { widgetId ->
                     val views = RemoteViews(context.packageName, R.layout.widget_smartspend)
-                    views.setTextViewText(R.id.widget_balance, Formatters.moneyWithUnit(balance))
+                    views.setTextViewText(R.id.widget_balance, display(balance))
                     views.setTextViewText(
                         R.id.widget_month_expense,
-                        "Chi tháng này: ${Formatters.moneyWithUnit(monthExpense)}"
+                        "Chi tháng này: ${display(monthExpense)}"
                     )
                     views.setOnClickPendingIntent(R.id.widget_root, openAppPendingIntent(context, false))
                     views.setOnClickPendingIntent(R.id.widget_add_button, openAppPendingIntent(context, true))

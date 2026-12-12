@@ -23,6 +23,12 @@ interface DebtDao {
     @Delete
     suspend fun deleteDebt(debt: DebtEntity)
 
+    @Query("SELECT * FROM debts WHERE id = :id")
+    suspend fun getById(id: Long): DebtEntity?
+
+    @Query("UPDATE debts SET walletId = NULL WHERE walletId = :walletId")
+    suspend fun unlinkWallet(walletId: Long)
+
     @Query("DELETE FROM debts")
     suspend fun deleteAllDebts()
 }

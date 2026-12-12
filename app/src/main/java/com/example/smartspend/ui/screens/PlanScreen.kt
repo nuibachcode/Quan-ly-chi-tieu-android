@@ -36,15 +36,24 @@ import com.example.smartspend.data.local.entity.RecurringTransactionEntity
 import com.example.smartspend.data.local.entity.SavingsGoalEntity
 import com.example.smartspend.data.local.entity.TransactionType
 import com.example.smartspend.data.local.entity.WalletEntity
-import com.example.smartspend.ui.theme.AccentBlue
+import com.example.smartspend.ui.components.AnimatedMoney
+import com.example.smartspend.ui.components.MoneyTextField
+import com.example.smartspend.ui.components.WalletPicker
+import com.example.smartspend.ui.components.addToMoneyInput
+import com.example.smartspend.ui.components.animatedProgress
+import com.example.smartspend.ui.components.rememberEntrance
+import com.example.smartspend.ui.components.slideOnReorder
 import com.example.smartspend.ui.theme.AccentAmber
+import com.example.smartspend.ui.theme.AccentBlue
 import com.example.smartspend.ui.theme.ExpenseRed
 import com.example.smartspend.ui.theme.IncomeGreen
 import com.example.smartspend.ui.theme.PrimaryGreen
 import com.example.smartspend.ui.theme.PrimaryGreenDark
+import com.example.smartspend.ui.theme.expenseColor
+import com.example.smartspend.ui.theme.incomeColor
 import com.example.smartspend.ui.viewmodel.ExpenseViewModel
+import com.example.smartspend.utils.DateUtils
 import com.example.smartspend.utils.Formatters
-import java.util.Calendar
 
 private enum class PlanTab(val label: String) {
     GOALS("Mục tiêu"),
@@ -59,6 +68,7 @@ fun PlanScreen(
 ) {
     val context = LocalContext.current
     val goals by viewModel.savingsGoals.collectAsState()
+    val entrance = rememberEntrance(ready = goals.isNotEmpty())
     val recurring by viewModel.recurringTransactions.collectAsState()
     val debts by viewModel.debts.collectAsState()
     val categories by viewModel.categories.collectAsState()
@@ -139,7 +149,7 @@ fun PlanScreen(
                         Text(
                             text = tab.label,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) PrimaryGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -148,16 +158,18 @@ fun PlanScreen(
 
         when (selectedTab) {
             PlanTab.GOALS -> {
-                item { GoalsSummary(goals) }
+                item { GoalsSummary(goals, entrance) }
 
                 if (goals.isEmpty()) {
                     item { EmptyPlanCard("Chưa có mục tiêu tiết kiệm", "Bấm nút + để tạo mục tiêu đầu tiên của bạn.") }
                 } else {
-                    items(goals, key = { it.id }) { goal ->
+                    items(goals, key = { "goal-${it.id}" }) { goal ->
                         SavingsGoalCard(
                             goal = goal,
                             onContribute = { goalToContribute = goal },
-                            onDelete = { goalToDelete = goal }
+                            onDelete = { goalToDelete = goal },
+                            entrance = entrance,
+                            modifier = slideOnReorder()
                         )
                     }
                 }
@@ -175,11 +187,12 @@ fun PlanScreen(
                 if (recurring.isEmpty()) {
                     item { EmptyPlanCard("Chưa có giao dịch định kỳ", "Thêm tiền trọ, internet hoặc lương hàng tháng để không bỏ sót.") }
                 } else {
-                    items(recurring, key = { it.id }) { item ->
+                    items(recurring, key = { "recurring-${it.id}" }) { item ->
                         RecurringCard(
                             recurring = item,
                             onToggle = { enabled -> viewModel.toggleRecurring(item, enabled) },
-                            onDelete = { recurringToDelete = item }
+                            onDelete = { recurringToDelete = item },
+                            modifier = slideOnReorder()
                         )
                     }
                 }
@@ -191,11 +204,13 @@ fun PlanScreen(
                 if (debts.isEmpty()) {
                     item { EmptyPlanCard("Sổ nợ đang trống", "Thêm khoản cho vay hoặc đi vay để theo dõi ngày trả nợ.") }
                 } else {
-                    items(debts, key = { it.id }) { debt ->
+                    items(debts, key = { "debt-${it.id}" }) { debt ->
                         DebtCard(
                             debt = debt,
+                            walletName = wallets.firstOrNull { it.id == debt.walletId }?.name,
                             onToggleSettled = { viewModel.setDebtSettled(debt, !debt.isSettled) },
-                            onDelete = { debtToDelete = debt }
+                            onDelete = { debtToDelete = debt },
+                            modifier = slideOnReorder()
                         )
                     }
                 }
@@ -211,7 +226,6 @@ fun PlanScreen(
             onConfirm = { name, target, deadline ->
                 viewModel.addSavingsGoal(name, target, deadline)
                 showAddGoal = false
-                Toast.makeText(context, "Đã tạo mục tiêu '$name'!", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -219,25 +233,36 @@ fun PlanScreen(
     goalToContribute?.let { goal ->
         ContributeGoalDialog(
             goal = goal,
+            wallets = wallets,
             onDismiss = { goalToContribute = null },
-            onConfirm = { amount ->
-                viewModel.contributeToGoal(goal, amount)
+            onConfirm = { amount, walletId ->
+                viewModel.contributeToGoal(goal, amount, walletId)
                 goalToContribute = null
-                Toast.makeText(context, "Đã cập nhật tiến độ mục tiêu!", Toast.LENGTH_SHORT).show()
             }
         )
     }
 
     goalToDelete?.let { goal ->
+        var refundWalletId by remember(goal.id) { mutableStateOf<Long?>(null) }
         ConfirmDeleteDialog(
             title = "Xóa mục tiêu?",
-            message = "Mục tiêu '${goal.name}' sẽ bị xóa. Số tiền đã tiết kiệm không tự động quay lại ví.",
+            message = "Mục tiêu '${goal.name}' đang có ${Formatters.moneyWithUnit(goal.savedAmount)} đã tiết kiệm.",
             onDismiss = { goalToDelete = null },
             onConfirm = {
-                viewModel.deleteSavingsGoal(goal)
+                viewModel.deleteSavingsGoal(goal, refundWalletId)
                 goalToDelete = null
             }
-        )
+        ) {
+            if (goal.savedAmount > 0) {
+                WalletPicker(
+                    title = "Chuyển số tiền này về",
+                    wallets = wallets,
+                    selectedId = refundWalletId,
+                    onSelect = { refundWalletId = it },
+                    noneLabel = "Không chuyển"
+                )
+            }
+        }
     }
 
     if (showAddRecurring) {
@@ -248,7 +273,6 @@ fun PlanScreen(
             onConfirm = { title, amount, type, categoryId, walletId, note, day ->
                 viewModel.addRecurringTransaction(title, amount, type, categoryId, walletId, note, day)
                 showAddRecurring = false
-                Toast.makeText(context, "Đã thêm giao dịch định kỳ!", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -267,11 +291,11 @@ fun PlanScreen(
 
     if (showAddDebt) {
         AddDebtDialog(
+            wallets = wallets,
             onDismiss = { showAddDebt = false },
-            onConfirm = { person, amount, type, dueDate, note ->
-                viewModel.addDebt(person, amount, type, dueDate, note)
+            onConfirm = { person, amount, type, dueDate, note, walletId ->
+                viewModel.addDebt(person, amount, type, dueDate, note, walletId)
                 showAddDebt = false
-                Toast.makeText(context, "Đã thêm khoản nợ!", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -279,7 +303,8 @@ fun PlanScreen(
     debtToDelete?.let { debt ->
         ConfirmDeleteDialog(
             title = "Xóa khoản nợ?",
-            message = "Khoản nợ với '${debt.personName}' sẽ bị xóa khỏi sổ nợ.",
+            message = "Khoản nợ với '${debt.personName}' sẽ bị xóa khỏi sổ nợ." +
+                if (debt.walletId != null && !debt.isSettled) " Số dư ví được đưa về như trước khi vay." else "",
             onDismiss = { debtToDelete = null },
             onConfirm = {
                 viewModel.deleteDebt(debt)
@@ -290,7 +315,7 @@ fun PlanScreen(
 }
 
 @Composable
-private fun GoalsSummary(goals: List<SavingsGoalEntity>) {
+private fun GoalsSummary(goals: List<SavingsGoalEntity>, entrance: () -> Float) {
     val totalSaved = goals.sumOf { it.savedAmount }
     val totalTarget = goals.sumOf { it.targetAmount }
     val progress = if (totalTarget > 0) (totalSaved / totalTarget).toFloat().coerceIn(0f, 1f) else 0f
@@ -317,12 +342,7 @@ private fun GoalsSummary(goals: List<SavingsGoalEntity>) {
                 fontSize = 13.sp
             )
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = Formatters.moneyWithUnit(totalSaved),
-                color = Color.White,
-                fontSize = 27.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
+            AnimatedMoney(value = totalSaved, fontSize = 27.sp, color = Color.White)
             Text(
                 text = "Mục tiêu ${Formatters.moneyWithUnit(totalTarget)} • $completed hoàn thành",
                 color = Color.White.copy(alpha = 0.75f),
@@ -330,7 +350,7 @@ private fun GoalsSummary(goals: List<SavingsGoalEntity>) {
             )
             Spacer(modifier = Modifier.height(14.dp))
             LinearProgressIndicator(
-                progress = { progress },
+                progress = animatedProgress(progress, entrance),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(9.dp)
@@ -352,15 +372,17 @@ private fun GoalsSummary(goals: List<SavingsGoalEntity>) {
 @Composable
 private fun SavingsGoalCard(
     goal: SavingsGoalEntity,
+    entrance: () -> Float,
     onContribute: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val color = parseColor(goal.colorHex)
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -392,12 +414,12 @@ private fun SavingsGoalCard(
                 }
                 if (goal.isCompleted) {
                     Surface(
-                        color = IncomeGreen.copy(alpha = 0.14f),
+                        color = incomeColor.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(50)
                     ) {
                         Text(
                             "Hoàn thành",
-                            color = IncomeGreen,
+                            color = incomeColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -416,7 +438,7 @@ private fun SavingsGoalCard(
 
             Spacer(modifier = Modifier.height(14.dp))
             LinearProgressIndicator(
-                progress = { goal.progress },
+                progress = animatedProgress(goal.progress, entrance),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(9.dp)
@@ -462,14 +484,15 @@ private fun SavingsGoalCard(
 private fun RecurringCard(
     recurring: RecurringTransactionEntity,
     onToggle: (Boolean) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val isExpense = recurring.type == TransactionType.EXPENSE
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
@@ -482,14 +505,14 @@ private fun RecurringCard(
                     .size(44.dp)
                     .clip(CircleShape)
                     .background(
-                        if (isExpense) ExpenseRed.copy(alpha = 0.12f) else IncomeGreen.copy(alpha = 0.12f)
+                        if (isExpense) expenseColor.copy(alpha = 0.12f) else incomeColor.copy(alpha = 0.12f)
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Autorenew,
                     contentDescription = null,
-                    tint = if (isExpense) ExpenseRed else IncomeGreen,
+                    tint = if (isExpense) expenseColor else incomeColor,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -505,7 +528,7 @@ private fun RecurringCard(
                 Text(
                     text = "${if (isExpense) "-" else "+"}${Formatters.moneyWithUnit(recurring.amount)}",
                     fontWeight = FontWeight.Bold,
-                    color = if (isExpense) ExpenseRed else IncomeGreen,
+                    color = if (isExpense) expenseColor else incomeColor,
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
@@ -537,14 +560,14 @@ private fun DebtSummary(debts: List<DebtEntity>) {
         DebtSummaryBox(
             title = "Người khác nợ bạn",
             amount = lent,
-            color = IncomeGreen,
+            color = incomeColor,
             icon = Icons.AutoMirrored.Filled.CallReceived,
             modifier = Modifier.weight(1f)
         )
         DebtSummaryBox(
             title = "Bạn đang nợ",
             amount = borrowed,
-            color = ExpenseRed,
+            color = expenseColor,
             icon = Icons.AutoMirrored.Filled.CallMade,
             modifier = Modifier.weight(1f)
         )
@@ -593,14 +616,18 @@ private fun DebtSummaryBox(
 @Composable
 private fun DebtCard(
     debt: DebtEntity,
+    walletName: String?,
     onToggleSettled: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val isLent = debt.type == DebtType.LENT
-    val color = if (isLent) IncomeGreen else ExpenseRed
-    val dueSoon = debt.dueDate?.let {
-        !debt.isSettled && it < System.currentTimeMillis() + 3L * 24 * 60 * 60 * 1000
-    } ?: false
+    val color = if (isLent) incomeColor else expenseColor
+    // So theo ngày: hẹn trả hôm nay thì chưa phải quá hạn
+    val today = DateUtils.startOfDay()
+    val overdue = debt.dueDate != null && !debt.isSettled && debt.dueDate < today
+    val dueSoon = debt.dueDate != null && !debt.isSettled && !overdue &&
+        debt.dueDate < today + 4L * 24 * 60 * 60 * 1000
 
     Card(
         shape = RoundedCornerShape(18.dp),
@@ -609,7 +636,7 @@ private fun DebtCard(
             else MaterialTheme.colorScheme.surface
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
@@ -639,16 +666,16 @@ private fun DebtCard(
                     textDecoration = if (debt.isSettled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
                 )
                 Text(
-                    text = if (isLent) "Cho vay" else "Đi vay",
+                    text = (if (isLent) "Cho vay" else "Đi vay") + (walletName?.let { " • $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = color,
                     fontWeight = FontWeight.Medium
                 )
                 if (debt.dueDate != null) {
                     Text(
-                        text = "Hạn trả: ${Formatters.date(debt.dueDate)}${if (dueSoon) " • Sắp tới hạn" else ""}",
+                        text = "Hạn trả: ${Formatters.date(debt.dueDate)}${if (overdue) " • Quá hạn" else if (dueSoon) " • Sắp tới hạn" else ""}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (dueSoon) AccentAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (overdue) expenseColor else if (dueSoon) AccentAmber else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (debt.note.isNotBlank()) {
@@ -671,7 +698,7 @@ private fun DebtCard(
                         Text(
                             text = if (debt.isSettled) "Mở lại" else "Đã trả",
                             fontSize = 12.sp,
-                            color = if (debt.isSettled) AccentBlue else IncomeGreen
+                            color = if (debt.isSettled) AccentBlue else incomeColor
                         )
                     }
                     IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
@@ -754,16 +781,22 @@ private fun ConfirmDeleteDialog(
     title: String,
     message: String,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: () -> Unit,
+    extraContent: @Composable () -> Unit = {}
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(message) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(message)
+                extraContent()
+            }
+        },
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = ExpenseRed)
+                colors = ButtonDefaults.buttonColors(containerColor = ExpenseRed, contentColor = Color.White)
             ) { Text("Xóa") }
         },
         dismissButton = {
@@ -803,14 +836,10 @@ private fun AddSavingsGoalDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                MoneyTextField(
                     value = targetText,
-                    onValueChange = { if (it.all { c -> c.isDigit() }) targetText = it },
-                    label = { Text("Số tiền cần tích lũy (VNĐ)") },
-                    placeholder = { Text("25000000") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = { targetText = it },
+                    label = "Số tiền cần tích lũy (VNĐ)"
                 )
                 DatePickerField(
                     label = "Hạn hoàn thành (tùy chọn)",
@@ -836,7 +865,7 @@ private fun AddSavingsGoalDialog(
                     }
                     onConfirm(name.trim(), target, deadline)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) { Text("Tạo mục tiêu") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
@@ -847,10 +876,12 @@ private fun AddSavingsGoalDialog(
 @Composable
 private fun ContributeGoalDialog(
     goal: SavingsGoalEntity,
+    wallets: List<WalletEntity>,
     onDismiss: () -> Unit,
-    onConfirm: (Double) -> Unit
+    onConfirm: (amount: Double, walletId: Long?) -> Unit
 ) {
     var amountText by remember { mutableStateOf("") }
+    var walletId by remember { mutableStateOf(wallets.firstOrNull()?.id) }
     val context = LocalContext.current
     val remaining = (goal.targetAmount - goal.savedAmount).coerceAtLeast(0.0)
 
@@ -865,22 +896,23 @@ private fun ContributeGoalDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
-                OutlinedTextField(
+                MoneyTextField(
                     value = amountText,
-                    onValueChange = { if (it.all { c -> c.isDigit() }) amountText = it },
-                    label = { Text("Số tiền nạp (VNĐ)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = { amountText = it },
+                    label = "Số tiền nạp (VNĐ)"
+                )
+                WalletPicker(
+                    title = "Lấy tiền từ",
+                    wallets = wallets,
+                    selectedId = walletId,
+                    onSelect = { walletId = it },
+                    noneLabel = "Ngoài ứng dụng"
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(500_000.0, 1_000_000.0, 2_000_000.0).forEach { quick ->
+                    listOf(500_000L, 1_000_000L, 2_000_000L).forEach { quick ->
                         AssistChip(
-                            onClick = {
-                                val current = amountText.toDoubleOrNull() ?: 0.0
-                                amountText = (current + quick).toLong().toString()
-                            },
-                            label = { Text("+${quick.toLong() / 1000}k", fontSize = 11.sp) }
+                            onClick = { amountText = addToMoneyInput(amountText, quick) },
+                            label = { Text("+${Formatters.compactMoney(quick.toDouble())}", fontSize = 12.sp) }
                         )
                     }
                 }
@@ -894,9 +926,9 @@ private fun ContributeGoalDialog(
                         Toast.makeText(context, "Số tiền không hợp lệ", Toast.LENGTH_SHORT).show()
                         return@Button
                     }
-                    onConfirm(amount)
+                    onConfirm(amount, walletId)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) { Text("Nạp") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
@@ -971,13 +1003,10 @@ private fun AddRecurringDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                MoneyTextField(
                     value = amountText,
-                    onValueChange = { if (it.all { c -> c.isDigit() }) amountText = it },
-                    label = { Text("Số tiền (VNĐ)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = { amountText = it },
+                    label = "Số tiền (VNĐ)"
                 )
                 OutlinedTextField(
                     value = dayText,
@@ -1048,7 +1077,7 @@ private fun AddRecurringDialog(
                     }
                     onConfirm(title.trim(), amount, type, categoryId, walletId, note.trim(), day)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) { Text("Lưu") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
@@ -1058,9 +1087,11 @@ private fun AddRecurringDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddDebtDialog(
+    wallets: List<WalletEntity>,
     onDismiss: () -> Unit,
-    onConfirm: (String, Double, DebtType, Long?, String) -> Unit
+    onConfirm: (String, Double, DebtType, Long?, String, Long?) -> Unit
 ) {
+    var walletId by remember { mutableStateOf<Long?>(null) }
     var person by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(DebtType.LENT) }
@@ -1106,13 +1137,17 @@ private fun AddDebtDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                MoneyTextField(
                     value = amountText,
-                    onValueChange = { if (it.all { c -> c.isDigit() }) amountText = it },
-                    label = { Text("Số tiền (VNĐ)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = { amountText = it },
+                    label = "Số tiền (VNĐ)"
+                )
+                WalletPicker(
+                    title = if (type == DebtType.LENT) "Trừ tiền từ ví" else "Cộng tiền vào ví",
+                    wallets = wallets,
+                    selectedId = walletId,
+                    onSelect = { walletId = it },
+                    noneLabel = "Chỉ ghi sổ"
                 )
                 DatePickerField(
                     label = "Ngày hẹn trả (tùy chọn)",
@@ -1143,9 +1178,9 @@ private fun AddDebtDialog(
                         Toast.makeText(context, "Số tiền không hợp lệ", Toast.LENGTH_SHORT).show()
                         return@Button
                     }
-                    onConfirm(person.trim(), amount, type, dueDate, note.trim())
+                    onConfirm(person.trim(), amount, type, dueDate, note.trim(), walletId)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) { Text("Lưu") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
@@ -1157,7 +1192,8 @@ private fun AddDebtDialog(
 fun DatePickerField(
     label: String,
     selectedMillis: Long?,
-    onSelect: (Long?) -> Unit
+    allowFuture: Boolean = true,
+    onSelect: (Long) -> Unit
 ) {
     var showPicker by remember { mutableStateOf(false) }
 
@@ -1175,7 +1211,7 @@ fun DatePickerField(
             Icon(
                 Icons.Default.CalendarMonth,
                 contentDescription = null,
-                tint = PrimaryGreen,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
@@ -1190,13 +1226,20 @@ fun DatePickerField(
     }
 
     if (showPicker) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = selectedMillis)
+        val lastSelectableDay = remember { DateUtils.localToPickerUtc(System.currentTimeMillis()) }
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = selectedMillis?.let { DateUtils.localToPickerUtc(it) },
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long) =
+                    allowFuture || utcTimeMillis <= lastSelectableDay
+            }
+        )
         DatePickerDialog(
             onDismissRequest = { showPicker = false },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (state.selectedDateMillis != null) onSelect(state.selectedDateMillis)
+                        state.selectedDateMillis?.let { onSelect(DateUtils.pickerUtcToLocal(it, selectedMillis)) }
                         showPicker = false
                     }
                 ) { Text("Chọn") }

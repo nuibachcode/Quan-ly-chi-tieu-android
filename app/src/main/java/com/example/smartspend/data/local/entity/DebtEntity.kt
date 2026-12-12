@@ -24,5 +24,7 @@ data class DebtEntity(
     val dueDate: Long? = null,
     val note: String = "",
     val isSettled: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** Ví được dùng để giao/nhận tiền; null nếu chỉ ghi sổ, không ảnh hưởng số dư. */
+    val walletId: Long? = null
 )

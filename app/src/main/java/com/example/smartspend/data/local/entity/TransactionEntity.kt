@@ -26,7 +26,8 @@ import androidx.room.PrimaryKey
         Index("categoryId"),
         Index("walletId"),
         Index("timestamp"),
-        Index("isTransfer")
+        Index("isTransfer"),
+        Index("transferGroupId")
     ]
 )
 data class TransactionEntity(
@@ -44,7 +45,9 @@ data class TransactionEntity(
      * Không được tính vào tổng thu/chi và hạn mức ngân sách.
      */
     @ColumnInfo(defaultValue = "0")
-    val isTransfer: Boolean = false
+    val isTransfer: Boolean = false,
+    /** Hai chiều của một lần chuyển ví dùng chung mã này, nhờ đó luôn được xóa cùng nhau. */
+    val transferGroupId: String? = null
 )
 
 data class TransactionWithDetails(
@@ -60,5 +63,6 @@ data class TransactionWithDetails(
     val timestamp: Long,
     val note: String,
     val receiptImagePath: String?,
-    val isTransfer: Boolean = false
+    val isTransfer: Boolean = false,
+    val transferGroupId: String? = null
 )

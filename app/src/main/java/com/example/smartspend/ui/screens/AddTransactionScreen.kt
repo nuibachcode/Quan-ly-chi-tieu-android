@@ -1,13 +1,18 @@
 package com.example.smartspend.ui.screens
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -17,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -28,28 +32,33 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.example.smartspend.data.local.entity.CategoryEntity
 import com.example.smartspend.data.local.entity.TransactionType
+import com.example.smartspend.ui.components.MoneyTextField
+import com.example.smartspend.ui.components.addToMoneyInput
 import com.example.smartspend.ui.theme.ExpenseRed
 import com.example.smartspend.ui.theme.IncomeGreen
 import com.example.smartspend.ui.theme.PrimaryGreen
+import com.example.smartspend.ui.theme.expenseColor
+import com.example.smartspend.ui.theme.incomeColor
 import com.example.smartspend.ui.viewmodel.ExpenseViewModel
 import com.example.smartspend.utils.Formatters
 import com.example.smartspend.utils.ReceiptScanner
-import kotlinx.coroutines.launch
 import java.io.File
-import java.util.Calendar
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AddTransactionScreen(
     viewModel: ExpenseViewModel,
@@ -60,15 +69,18 @@ fun AddTransactionScreen(
     val categories by viewModel.categories.collectAsState()
     val wallets by viewModel.wallets.collectAsState()
 
-    var selectedType by remember { mutableStateOf(TransactionType.EXPENSE) }
-    var amountText by remember { mutableStateOf("") }
-    var noteText by remember { mutableStateOf("") }
-    var selectedCategoryId by remember { mutableLongStateOf(0L) }
-    var selectedWalletId by remember { mutableLongStateOf(0L) }
-    var selectedTimestamp by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // rememberSaveable: không mất dữ liệu đang nhập khi xoay màn hình hoặc khi mở máy ảnh
+    var selectedType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
+    var amountText by rememberSaveable { mutableStateOf("") }
+    var noteText by rememberSaveable { mutableStateOf("") }
+    var selectedCategoryId by rememberSaveable { mutableLongStateOf(0L) }
+    var selectedWalletId by rememberSaveable { mutableLongStateOf(0L) }
+    var selectedTimestamp by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
     var isScanning by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
-    var cameraImageUri by remember { mutableStateOf<Uri?>(null) }
+    var cameraImageUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+    var categoryToDelete by remember { mutableStateOf<CategoryEntity?>(null) }
 
     val filteredCategories = categories.filter { it.type == selectedType && !it.isSystem }
 
@@ -98,8 +110,12 @@ fun AddTransactionScreen(
             }
             if (matched != null) selectedCategoryId = matched.id
         }
-        val amountFormatted = if (amount != null) " • ${Formatters.moneyWithUnit(amount)}" else ""
-        Toast.makeText(context, "Đã nhận diện hóa đơn$amountFormatted!", Toast.LENGTH_SHORT).show()
+        val message = if (amount != null) {
+            "Đã nhận diện ${Formatters.moneyWithUnit(amount)}. Hãy kiểm tra lại trước khi lưu."
+        } else {
+            "Không tìm thấy số tiền trên ảnh, vui lòng nhập tay."
+        }
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(
@@ -116,6 +132,9 @@ fun AddTransactionScreen(
                     Toast.makeText(context, "Lỗi quét ảnh: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
                 } finally {
                     isScanning = false
+                    // Ảnh chỉ dùng để đọc chữ, không giữ lại trong cache
+                    deleteReceiptImages(context)
+                    cameraImageUri = null
                 }
             }
         }
@@ -209,7 +228,11 @@ fun AddTransactionScreen(
                             onClick = {
                                 val uri = createReceiptImageUri(context)
                                 cameraImageUri = uri
-                                cameraLauncher.launch(uri)
+                                try {
+                                    cameraLauncher.launch(uri)
+                                } catch (e: ActivityNotFoundException) {
+                                    Toast.makeText(context, "Thiết bị không có ứng dụng máy ảnh", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
@@ -278,35 +301,25 @@ fun AddTransactionScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
+                    MoneyTextField(
                         value = amountText,
-                        onValueChange = { input ->
-                            if (input.all { it.isDigit() } && input.length <= 12) {
-                                amountText = input
-                            }
-                        },
-                        placeholder = { Text("0", fontSize = 30.sp) },
+                        onValueChange = { amountText = it },
+                        placeholderStyle = MaterialTheme.typography.headlineLarge,
                         textStyle = MaterialTheme.typography.headlineLarge.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            color = if (selectedType == TransactionType.EXPENSE) ExpenseRed else IncomeGreen
+                            color = if (selectedType == TransactionType.EXPENSE) expenseColor else incomeColor
                         ),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = if (selectedType == TransactionType.EXPENSE) ExpenseRed else IncomeGreen,
+                            focusedBorderColor = if (selectedType == TransactionType.EXPENSE) expenseColor else incomeColor,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
                         )
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(50_000.0, 100_000.0, 500_000.0).forEach { quick ->
+                        listOf(50_000L, 100_000L, 500_000L).forEach { quick ->
                             AssistChip(
-                                onClick = {
-                                    val current = amountText.toDoubleOrNull() ?: 0.0
-                                    amountText = (current + quick).toLong().toString()
-                                },
-                                label = { Text("+${quick.toLong() / 1000}k", fontSize = 11.sp) }
+                                onClick = { amountText = addToMoneyInput(amountText, quick) },
+                                label = { Text("+${quick / 1000}k", fontSize = 12.sp) }
                             )
                         }
                     }
@@ -316,16 +329,8 @@ fun AddTransactionScreen(
             DatePickerField(
                 label = "Ngày giao dịch",
                 selectedMillis = selectedTimestamp,
-                onSelect = { millis ->
-                    if (millis != null) {
-                        val picked = Calendar.getInstance().apply { timeInMillis = millis }
-                        val now = Calendar.getInstance()
-                        picked.set(Calendar.HOUR_OF_DAY, now.get(Calendar.HOUR_OF_DAY))
-                        picked.set(Calendar.MINUTE, now.get(Calendar.MINUTE))
-                        picked.set(Calendar.SECOND, now.get(Calendar.SECOND))
-                        selectedTimestamp = picked.timeInMillis
-                    }
-                }
+                allowFuture = false,
+                onSelect = { selectedTimestamp = it }
             )
 
             Row(
@@ -368,7 +373,11 @@ fun AddTransactionScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedCategoryId = category.id }
+                            .combinedClickable(
+                                onLongClick = { if (!category.isDefault) categoryToDelete = category },
+                                onLongClickLabel = "Xóa danh mục",
+                                onClick = { selectedCategoryId = category.id }
+                            )
                             .then(
                                 if (isSelected) Modifier.border(1.5.dp, categoryColor, RoundedCornerShape(14.dp))
                                 else Modifier
@@ -461,25 +470,24 @@ fun AddTransactionScreen(
                         return@Button
                     }
 
+                    // Khóa nút tới khi ghi xong để bấm hai lần không tạo hai giao dịch
+                    isSaving = true
                     viewModel.addTransaction(
                         amount = amount,
                         type = selectedType,
                         categoryId = selectedCategoryId,
                         walletId = selectedWalletId,
                         note = noteText.trim(),
-                        timestamp = selectedTimestamp
+                        timestamp = selectedTimestamp,
+                        onFinished = { success -> if (success) onBack() else isSaving = false }
                     )
-                    if (selectedTimestamp < viewModel.startOfMonth || selectedTimestamp >= viewModel.endOfMonth) {
-                        viewModel.setTimeFilter(ExpenseViewModel.TimeFilter.ALL)
-                    }
-                    Toast.makeText(context, "Đã thêm giao dịch!", Toast.LENGTH_SHORT).show()
-                    onBack()
                 },
+                enabled = !isSaving,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) {
                 Text("Lưu giao dịch", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
@@ -495,8 +503,25 @@ fun AddTransactionScreen(
             onConfirm = { name, type, iconName, colorHex ->
                 viewModel.addCategory(name, type, iconName, colorHex)
                 showAddCategoryDialog = false
-                Toast.makeText(context, "Đã tạo danh mục '$name'!", Toast.LENGTH_SHORT).show()
             }
+        )
+    }
+
+    categoryToDelete?.let { category ->
+        AlertDialog(
+            onDismissRequest = { categoryToDelete = null },
+            title = { Text("Xóa danh mục '${category.name}'?") },
+            text = { Text("Chỉ xóa được danh mục chưa có giao dịch nào sử dụng. Hạn mức của danh mục (nếu có) cũng bị xóa.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCategory(category)
+                        categoryToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ExpenseRed, contentColor = Color.White)
+                ) { Text("Xóa") }
+            },
+            dismissButton = { TextButton(onClick = { categoryToDelete = null }) { Text("Hủy") } }
         )
     }
 }
@@ -509,10 +534,11 @@ fun TabButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val fill = animateFloatAsState(if (isSelected) 1f else 0f, tween(180), label = "tab")
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(if (isSelected) activeColor else Color.Transparent)
+            .drawBehind { drawRect(activeColor, alpha = fill.value) }
             .clickable { onClick() }
             .padding(vertical = 11.dp),
         contentAlignment = Alignment.Center
@@ -650,11 +676,15 @@ fun CreateCategoryDialog(
                     }
                     onConfirm(categoryName.trim(), selectedType, selectedIcon, selectedColor)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) { Text("Tạo danh mục") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
     )
+}
+
+private fun deleteReceiptImages(context: Context) {
+    File(context.cacheDir, "receipts").deleteRecursively()
 }
 
 private fun createReceiptImageUri(context: Context): Uri {

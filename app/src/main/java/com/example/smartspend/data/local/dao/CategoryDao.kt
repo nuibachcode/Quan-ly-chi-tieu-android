@@ -1,6 +1,7 @@
 package com.example.smartspend.data.local.dao
 
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -27,6 +28,12 @@ interface CategoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(categories: List<CategoryEntity>)
+
+    @Query("SELECT * FROM categories WHERE name = :name AND type = :type AND isSystem = 1 LIMIT 1")
+    suspend fun getSystemCategory(name: String, type: TransactionType): CategoryEntity?
+
+    @Delete
+    suspend fun deleteCategory(category: CategoryEntity)
 
     @Query("SELECT COUNT(*) FROM categories")
     suspend fun getCategoryCount(): Int

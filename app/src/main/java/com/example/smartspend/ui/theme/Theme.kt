@@ -3,6 +3,7 @@ package com.example.smartspend.ui.theme
 import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -10,8 +11,8 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -35,7 +36,11 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = TextPrimaryDark,
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = TextSecondaryDark,
-    outline = CardBorderDark,
+    surfaceContainerLow = DarkSurface,
+    surfaceContainer = DarkSurface,
+    surfaceContainerHigh = DarkSurface,
+    surfaceContainerHighest = DarkSurfaceVariant,
+    outline = ColorTokens.DarkOutline,
     outlineVariant = ColorTokens.DarkOutlineVariant,
     error = ColorTokens.DarkError,
     onError = ColorTokens.DarkOnError,
@@ -60,7 +65,11 @@ private val LightColorScheme = lightColorScheme(
     onSurface = TextPrimaryLight,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = TextSecondaryLight,
-    outline = CardBorder,
+    surfaceContainerLow = LightSurface,
+    surfaceContainer = LightSurface,
+    surfaceContainerHigh = LightSurface,
+    surfaceContainerHighest = LightSurfaceVariant,
+    outline = ColorTokens.LightOutline,
     outlineVariant = ColorTokens.LightOutlineVariant,
     error = ExpenseRed,
     onError = LightSurface,
@@ -85,6 +94,9 @@ private object ColorTokens {
     val DarkOnSecondary = androidx.compose.ui.graphics.Color(0xFF002E66)
     val DarkSecondaryContainer = androidx.compose.ui.graphics.Color(0xFF1B3D73)
     val DarkOnSecondaryContainer = androidx.compose.ui.graphics.Color(0xFFD7E3FF)
+    // Viền của ô nhập và công tắc: cần tương phản tối thiểu 3:1 với nền
+    val DarkOutline = androidx.compose.ui.graphics.Color(0xFF70857E)
+    val LightOutline = androidx.compose.ui.graphics.Color(0xFF7A8C86)
     val DarkOutlineVariant = androidx.compose.ui.graphics.Color(0xFF33433F)
     val DarkError = androidx.compose.ui.graphics.Color(0xFFFFB4B4)
     val DarkOnError = androidx.compose.ui.graphics.Color(0xFF68000A)
@@ -129,10 +141,12 @@ fun SmartExpenseTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        shapes = AppShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalDarkTheme provides darkTheme) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            shapes = AppShapes,
+            content = content
+        )
+    }
 }

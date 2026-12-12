@@ -1,5 +1,6 @@
 package com.example.smartspend.ui.viewmodel
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -13,192 +14,111 @@ import com.example.smartspend.data.local.entity.TransactionType
 import com.example.smartspend.data.local.entity.TransactionWithDetails
 import com.example.smartspend.data.local.entity.WalletEntity
 import com.example.smartspend.data.repository.ExpenseRepository
-import kotlinx.coroutines.flow.*
+import com.example.smartspend.domain.BusinessException
+import com.example.smartspend.domain.FinanceRules
+import com.example.smartspend.domain.MonthSummary
+import com.example.smartspend.domain.SpendingInsight
+import com.example.smartspend.utils.DateUtils
+import com.example.smartspend.utils.Formatters
+import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.Calendar
 
-enum class InsightLevel {
-    POSITIVE,
-    WARNING,
-    DANGER
-}
-
-data class SpendingInsight(
-    val level: InsightLevel,
-    val title: String,
-    val message: String
+/** Dữ liệu cho màn hình Thống kê: tháng đang xem và xu hướng 6 tháng tính tới tháng đó. */
+data class StatisticsState(
+    val month: MonthSummary,
+    val trend: List<MonthSummary>,
+    val canGoNext: Boolean
 )
 
-data class MonthlyOverview(
-    val income: Double = 0.0,
-    val expense: Double = 0.0,
-    val projectedExpense: Double = 0.0
-)
-
+@OptIn(ExperimentalCoroutinesApi::class)
 class ExpenseViewModel(
     private val repository: ExpenseRepository
 ) : ViewModel() {
 
+    private val _messages = Channel<String>(Channel.BUFFERED)
+
+    /** Thông báo một lần cho người dùng, kể cả lỗi nghiệp vụ từ repository. */
+    val messages: Flow<String> = _messages.receiveAsFlow()
+
+    /** Ngày hiện tại; được làm mới khi quay lại ứng dụng để số liệu không kẹt ở ngày/tháng cũ. */
+    private val today = MutableStateFlow(DateUtils.startOfDay())
+    private val currentMonth: Flow<Long> = today.map { DateUtils.startOfMonth(it) }.distinctUntilChanged()
+
     init {
-        viewModelScope.launch {
-            // Tạo dữ liệu mẫu an toàn (chỉ khi cơ sở dữ liệu thực sự trống)
-            repository.seedSampleDataIfEmpty()
-            // Tự động ghi nhận các giao dịch định kỳ đã tới hạn
-            repository.applyDueRecurringTransactions()
-        }
+        // Chỉ tạo dữ liệu mẫu khi cơ sở dữ liệu hoàn toàn mới. Khoản định kỳ được ghi ở onAppResumed().
+        launchAction { repository.seedSampleDataIfEmpty() }
     }
 
-    // Tính thời điểm đầu tháng hiện tại
-    val startOfMonth: Long
-        get() {
-            val cal = Calendar.getInstance()
-            cal.set(Calendar.DAY_OF_MONTH, 1)
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            return cal.timeInMillis
-        }
+    private fun <T> Flow<T>.asState(initial: T): StateFlow<T> =
+        stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), initial)
 
-    val endOfMonth: Long
-        get() {
-            val cal = Calendar.getInstance()
-            cal.set(Calendar.DAY_OF_MONTH, 1)
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            cal.add(Calendar.MONTH, 1)
-            return cal.timeInMillis
-        }
-
-    val transactions: StateFlow<List<TransactionWithDetails>> =
-        repository.allTransactions.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    val wallets: StateFlow<List<WalletEntity>> =
-        repository.allWallets.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    val categories: StateFlow<List<CategoryEntity>> =
-        repository.allCategories.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    val budgets: StateFlow<List<BudgetWithProgress>> =
-        repository.getBudgetsWithProgress(startOfMonth, endOfMonth).stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    val savingsGoals: StateFlow<List<SavingsGoalEntity>> =
-        repository.allSavingsGoals.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
+    val transactions: StateFlow<List<TransactionWithDetails>> = repository.allTransactions.asState(emptyList())
+    val wallets: StateFlow<List<WalletEntity>> = repository.allWallets.asState(emptyList())
+    val categories: StateFlow<List<CategoryEntity>> = repository.allCategories.asState(emptyList())
+    val savingsGoals: StateFlow<List<SavingsGoalEntity>> = repository.allSavingsGoals.asState(emptyList())
     val recurringTransactions: StateFlow<List<RecurringTransactionEntity>> =
-        repository.allRecurringTransactions.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        repository.allRecurringTransactions.asState(emptyList())
+    val debts: StateFlow<List<DebtEntity>> = repository.allDebts.asState(emptyList())
 
-    val debts: StateFlow<List<DebtEntity>> =
-        repository.allDebts.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+    val budgets: StateFlow<List<BudgetWithProgress>> = currentMonth
+        .flatMapLatest { repository.getBudgetsWithProgress(it, nextMonth(it)) }
+        .asState(emptyList())
 
     val totalBalance: StateFlow<Double> =
-        repository.allWallets.map { list ->
-            list.sumOf { it.balance }
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = 0.0
-        )
+        repository.allWallets.map { list -> list.sumOf { it.balance } }.asState(0.0)
 
-    val monthIncome: StateFlow<Double> =
-        repository.getTotalIncome(startOfMonth, endOfMonth).map { it ?: 0.0 }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = 0.0
-        )
+    val monthIncome: StateFlow<Double> = currentMonth
+        .flatMapLatest { repository.getTotalIncome(it, nextMonth(it)) }
+        .map { it ?: 0.0 }
+        .asState(0.0)
 
-    val monthExpense: StateFlow<Double> =
-        repository.getTotalExpense(startOfMonth, endOfMonth).map { it ?: 0.0 }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = 0.0
-        )
+    val monthExpense: StateFlow<Double> = currentMonth
+        .flatMapLatest { repository.getTotalExpense(it, nextMonth(it)) }
+        .map { it ?: 0.0 }
+        .asState(0.0)
 
-    /**
-     * Cảnh báo chi tiêu dựa trên quy tắc nội bộ (FR15 - Smart Insights).
-     * Kết hợp hạn mức ngân sách và dự báo chi tiêu theo tốc độ chi hiện tại.
-     */
-    val spendingInsight: StateFlow<SpendingInsight?> = combine(
-        monthIncome,
-        monthExpense,
-        budgets
-    ) { income, expense, budgetList ->
-        if (income == 0.0 && expense == 0.0 && budgetList.isEmpty()) {
-            return@combine null
-        }
+    /** Cảnh báo chi tiêu dựa trên quy tắc nội bộ (FR15), công thức nằm ở [FinanceRules]. */
+    val spendingInsight: StateFlow<SpendingInsight?> =
+        combine(monthIncome, monthExpense, budgets, today) { income, expense, budgetList, _ ->
+            val date = LocalDate.now()
+            FinanceRules.insight(income, expense, budgetList, date.dayOfMonth, date.lengthOfMonth())
+        }.asState(null)
 
-        val now = Calendar.getInstance()
-        val day = now.get(Calendar.DAY_OF_MONTH).coerceAtLeast(1)
-        val daysInMonth = now.getActualMaximum(Calendar.DAY_OF_MONTH)
-        val projected = expense / day * daysInMonth
+    private fun nextMonth(monthStart: Long) = DateUtils.startOfMonth(monthStart, offset = 1)
 
-        val overBudgets = budgetList.filter { it.isOverBudget }
-        val warningBudgets = budgetList.filter { it.isWarning }
+    // ----- Thống kê theo tháng -----
 
-        when {
-            overBudgets.isNotEmpty() -> SpendingInsight(
-                level = InsightLevel.DANGER,
-                title = "Đã vượt ${overBudgets.size} hạn mức",
-                message = "Bạn đang chi quá hạn mức ở ${overBudgets.joinToString { it.categoryName }}. Hãy xem lại các khoản chi lớn trong tháng."
-            )
-            warningBudgets.isNotEmpty() -> SpendingInsight(
-                level = InsightLevel.WARNING,
-                title = "Sắp chạm hạn mức",
-                message = "${warningBudgets.joinToString { it.categoryName }} đã dùng trên 80% hạn mức. Dự báo cuối tháng khoảng ${formatMoney(projected)} đ."
-            )
-            income > 0 && projected > income -> SpendingInsight(
-                level = InsightLevel.WARNING,
-                title = "Dự báo chi vượt thu",
-                message = "Với tốc độ chi hiện tại, cuối tháng bạn có thể chi khoảng ${formatMoney(projected)} đ, cao hơn thu nhập ${formatMoney(income)} đ."
-            )
-            else -> SpendingInsight(
-                level = InsightLevel.POSITIVE,
-                title = "Chi tiêu trong tầm kiểm soát",
-                message = "Bạn đã chi ${formatMoney(expense)} đ trong tháng. Dự báo cả tháng khoảng ${formatMoney(projected)} đ."
-            )
-        }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = null
-    )
+    private val statisticsOffset = MutableStateFlow(0)
 
-    private fun formatMoney(value: Double): String {
-        val formatter = java.text.DecimalFormat("#,###")
-        return "${formatter.format(value)} đ"
-    }
+    val statistics: StateFlow<StatisticsState?> =
+        combine(repository.allTransactions, currentMonth, statisticsOffset) { list, month, offset ->
+            val trend = FinanceRules.monthlyTrend(list, DateUtils.startOfMonth(month, offset = offset))
+            StatisticsState(month = trend.last(), trend = trend, canGoNext = offset < 0)
+        }.flowOn(Dispatchers.Default).asState(null)
 
-    // Bộ lọc thời gian (Time Filter)
+    fun showPreviousMonth() = statisticsOffset.update { it - 1 }
+
+    fun showNextMonth() = statisticsOffset.update { (it + 1).coerceAtMost(0) }
+
+    // ----- Tìm kiếm & bộ lọc thời gian -----
+
     enum class TimeFilter(val label: String) {
         ALL("Tất cả"),
         TODAY("Hôm nay"),
@@ -213,7 +133,6 @@ class ExpenseViewModel(
         _selectedTimeFilter.value = filter
     }
 
-    // Tìm kiếm giao dịch
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -222,49 +141,45 @@ class ExpenseViewModel(
     }
 
     val filteredTransactions: StateFlow<List<TransactionWithDetails>> =
-        combine(transactions, _searchQuery, _selectedTimeFilter) { list, query, filter ->
-            val timeFiltered = when (filter) {
-                TimeFilter.ALL -> list
-                TimeFilter.TODAY -> {
-                    val startOfDay = Calendar.getInstance().apply {
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }.timeInMillis
-                    list.filter { it.timestamp >= startOfDay }
-                }
-                TimeFilter.THIS_WEEK -> {
-                    val startOfWeek = Calendar.getInstance().apply {
-                        firstDayOfWeek = Calendar.MONDAY
-                        set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }.timeInMillis
-                    list.filter { it.timestamp >= startOfWeek }
-                }
-                TimeFilter.THIS_MONTH -> {
-                    list.filter { it.timestamp >= startOfMonth && it.timestamp < endOfMonth }
-                }
+        combine(transactions, _searchQuery, _selectedTimeFilter, today) { list, query, filter, day ->
+            val from = when (filter) {
+                TimeFilter.ALL -> Long.MIN_VALUE
+                TimeFilter.TODAY -> day
+                TimeFilter.THIS_WEEK -> DateUtils.startOfWeek(day)
+                TimeFilter.THIS_MONTH -> DateUtils.startOfMonth(day)
             }
+            val keyword = query.trim()
+            list.filter { item ->
+                item.timestamp >= from && (
+                    keyword.isEmpty() ||
+                        item.categoryName.contains(keyword, ignoreCase = true) ||
+                        item.note.contains(keyword, ignoreCase = true) ||
+                        item.walletName.contains(keyword, ignoreCase = true)
+                    )
+            }
+        }.asState(emptyList())
 
-            if (query.isBlank()) {
-                timeFiltered
-            } else {
-                val lower = query.lowercase().trim()
-                timeFiltered.filter {
-                    it.categoryName.lowercase().contains(lower) ||
-                        it.note.lowercase().contains(lower) ||
-                        it.walletName.lowercase().contains(lower)
-                }
+    // ----- Thao tác ghi dữ liệu -----
+
+    /**
+     * Chạy một thao tác ghi. Thông báo thành công chỉ hiện khi dữ liệu đã ghi xong,
+     * còn lỗi thì luôn tới được người dùng.
+     */
+    private fun launchAction(success: String? = null, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+                success?.let { _messages.send(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: BusinessException) {
+                _messages.send(e.message.orEmpty())
+            } catch (e: Exception) {
+                Log.e("ExpenseViewModel", "Thao tác dữ liệu thất bại", e)
+                _messages.send("Có lỗi xảy ra, dữ liệu chưa được thay đổi")
             }
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        }
+    }
 
     fun addTransaction(
         amount: Double,
@@ -272,105 +187,80 @@ class ExpenseViewModel(
         categoryId: Long,
         walletId: Long,
         note: String,
-        timestamp: Long = System.currentTimeMillis()
-    ) {
-        viewModelScope.launch {
-            repository.insertTransaction(
-                amount = amount,
-                type = type,
-                categoryId = categoryId,
-                walletId = walletId,
-                note = note.trim(),
-                timestamp = timestamp
-            )
+        timestamp: Long,
+        onFinished: (success: Boolean) -> Unit
+    ) = launchAction("Đã thêm giao dịch!") {
+        var success = false
+        try {
+            repository.insertTransaction(amount, type, categoryId, walletId, note.trim(), timestamp)
+            success = true
+        } finally {
+            onFinished(success)
         }
+        // Giao dịch của tháng cũ sẽ bị bộ lọc "Tháng này" giấu đi, nên chuyển sang "Tất cả"
+        if (timestamp < DateUtils.startOfMonth()) setTimeFilter(TimeFilter.ALL)
     }
 
     fun updateTransaction(
-        oldTransaction: TransactionWithDetails,
+        id: Long,
         newAmount: Double,
         newType: TransactionType,
         newCategoryId: Long,
         newWalletId: Long,
         newNote: String,
-        newTimestamp: Long = oldTransaction.timestamp
-    ) {
-        viewModelScope.launch {
-            repository.updateTransaction(
-                oldTransaction = oldTransaction,
-                newAmount = newAmount,
-                newType = newType,
-                newCategoryId = newCategoryId,
-                newWalletId = newWalletId,
-                newNote = newNote,
-                newTimestamp = newTimestamp
-            )
-        }
+        newTimestamp: Long
+    ) = launchAction("Đã cập nhật giao dịch!") {
+        repository.updateTransaction(id, newAmount, newType, newCategoryId, newWalletId, newNote, newTimestamp)
     }
 
-    fun deleteTransaction(transaction: TransactionWithDetails) {
-        viewModelScope.launch {
-            repository.deleteTransaction(transaction)
-        }
-    }
+    fun deleteTransaction(transaction: TransactionWithDetails) =
+        launchAction("Đã xóa giao dịch và hoàn số dư!") { repository.deleteTransaction(transaction.id) }
 
-    fun setBudget(categoryId: Long, limitAmount: Double) {
-        viewModelScope.launch {
-            repository.setBudget(categoryId, limitAmount)
-        }
-    }
+    fun setBudget(categoryId: Long, limitAmount: Double) =
+        launchAction("Đã lưu hạn mức chi tiêu!") { repository.setBudget(categoryId, limitAmount) }
 
-    fun deleteBudget(categoryId: Long) {
-        viewModelScope.launch {
-            repository.deleteBudget(categoryId)
-        }
-    }
+    fun deleteBudget(categoryId: Long) =
+        launchAction("Đã xóa hạn mức") { repository.deleteBudget(categoryId) }
 
-    fun addWallet(name: String, initialBalance: Double) {
-        viewModelScope.launch {
-            repository.addWallet(name, initialBalance)
-        }
-    }
+    // ----- Ví & danh mục -----
 
-    fun transferBetweenWallets(
-        fromWalletId: Long,
-        toWalletId: Long,
-        amount: Double,
-        note: String
-    ) {
-        viewModelScope.launch {
-            runCatching {
-                repository.transferBetweenWallets(fromWalletId, toWalletId, amount, note)
-            }
-        }
-    }
+    fun addWallet(name: String, initialBalance: Double) =
+        launchAction("Đã thêm ví '$name'!") { repository.addWallet(name, initialBalance) }
 
-    fun addCategory(name: String, type: TransactionType, iconName: String, colorHex: String) {
-        viewModelScope.launch {
-            repository.addCategory(name, type, iconName, colorHex)
+    fun renameWallet(walletId: Long, name: String) =
+        launchAction("Đã đổi tên ví") { repository.renameWallet(walletId, name) }
+
+    suspend fun countWalletTransactions(walletId: Long): Int = repository.countWalletTransactions(walletId)
+
+    fun deleteWallet(wallet: WalletEntity) =
+        launchAction("Đã xóa ví '${wallet.name}'") { repository.deleteWallet(wallet.id) }
+
+    fun transferBetweenWallets(fromWalletId: Long, toWalletId: Long, amount: Double, note: String) =
+        launchAction("Chuyển tiền thành công!") {
+            repository.transferBetweenWallets(fromWalletId, toWalletId, amount, note)
         }
-    }
+
+    fun addCategory(name: String, type: TransactionType, iconName: String, colorHex: String) =
+        launchAction("Đã tạo danh mục '$name'!") { repository.addCategory(name, type, iconName, colorHex) }
+
+    fun deleteCategory(category: CategoryEntity) =
+        launchAction("Đã xóa danh mục '${category.name}'") { repository.deleteCategory(category) }
 
     // ----- Mục tiêu tiết kiệm -----
-    fun addSavingsGoal(name: String, targetAmount: Double, deadline: Long?) {
-        viewModelScope.launch {
-            repository.addSavingsGoal(name, targetAmount, deadline)
-        }
+
+    fun addSavingsGoal(name: String, targetAmount: Double, deadline: Long?) =
+        launchAction("Đã tạo mục tiêu '$name'!") { repository.addSavingsGoal(name, targetAmount, deadline) }
+
+    fun contributeToGoal(goal: SavingsGoalEntity, amount: Double, walletId: Long?) = launchAction {
+        val accepted = repository.contributeToGoal(goal.id, amount, walletId)
+        _messages.send("Đã nạp ${Formatters.moneyWithUnit(accepted)} vào '${goal.name}'")
     }
 
-    fun contributeToGoal(goal: SavingsGoalEntity, amount: Double) {
-        viewModelScope.launch {
-            repository.contributeToGoal(goal, amount)
-        }
-    }
-
-    fun deleteSavingsGoal(goal: SavingsGoalEntity) {
-        viewModelScope.launch {
-            repository.deleteSavingsGoal(goal)
-        }
-    }
+    fun deleteSavingsGoal(goal: SavingsGoalEntity, refundWalletId: Long?) =
+        launchAction("Đã xóa mục tiêu") { repository.deleteSavingsGoal(goal.id, refundWalletId) }
 
     // ----- Giao dịch định kỳ -----
+
     fun addRecurringTransaction(
         title: String,
         amount: Double,
@@ -379,68 +269,48 @@ class ExpenseViewModel(
         walletId: Long,
         note: String,
         dayOfMonth: Int
-    ) {
-        viewModelScope.launch {
-            repository.addRecurringTransaction(
-                title = title,
-                amount = amount,
-                type = type,
-                categoryId = categoryId,
-                walletId = walletId,
-                note = note,
-                dayOfMonth = dayOfMonth
-            )
-        }
+    ) = launchAction("Đã thêm giao dịch định kỳ!") {
+        repository.addRecurringTransaction(title, amount, type, categoryId, walletId, note, dayOfMonth)
+        repository.applyDueRecurringTransactions()
     }
 
-    fun toggleRecurring(recurring: RecurringTransactionEntity, enabled: Boolean) {
-        viewModelScope.launch {
-            repository.toggleRecurring(recurring, enabled)
-        }
-    }
+    fun toggleRecurring(recurring: RecurringTransactionEntity, enabled: Boolean) =
+        launchAction { repository.toggleRecurring(recurring, enabled) }
 
-    fun deleteRecurring(recurring: RecurringTransactionEntity) {
-        viewModelScope.launch {
-            repository.deleteRecurring(recurring)
-        }
-    }
+    fun deleteRecurring(recurring: RecurringTransactionEntity) =
+        launchAction("Đã xóa khoản định kỳ") { repository.deleteRecurring(recurring) }
 
     // ----- Sổ nợ -----
+
     fun addDebt(
         personName: String,
         amount: Double,
         type: DebtType,
         dueDate: Long?,
-        note: String
-    ) {
-        viewModelScope.launch {
-            repository.addDebt(personName, amount, type, dueDate, note)
-        }
+        note: String,
+        walletId: Long?
+    ) = launchAction("Đã thêm khoản nợ!") {
+        repository.addDebt(personName, amount, type, dueDate, note, walletId)
     }
 
-    fun setDebtSettled(debt: DebtEntity, settled: Boolean) {
-        viewModelScope.launch {
-            repository.setDebtSettled(debt, settled)
-        }
-    }
+    fun setDebtSettled(debt: DebtEntity, settled: Boolean) =
+        launchAction { repository.setDebtSettled(debt.id, settled) }
 
-    fun deleteDebt(debt: DebtEntity) {
-        viewModelScope.launch {
-            repository.deleteDebt(debt)
-        }
-    }
+    fun deleteDebt(debt: DebtEntity) =
+        launchAction("Đã xóa khoản nợ") { repository.deleteDebt(debt.id) }
 
-    fun resetToSampleData() {
-        viewModelScope.launch {
-            repository.resetToSampleData()
-        }
-    }
+    // ----- Dữ liệu -----
 
-    /** Gọi khi quay lại ứng dụng để không bỏ lỡ giao dịch định kỳ trong ngày. */
-    fun applyDueRecurringTransactions() {
-        viewModelScope.launch {
-            repository.applyDueRecurringTransactions()
-        }
+    fun resetToSampleData() =
+        launchAction("Đã khôi phục dữ liệu mẫu!") { repository.resetToSampleData() }
+
+    fun startFresh() =
+        launchAction("Đã xóa dữ liệu. Bắt đầu ghi chép thôi!") { repository.startFresh() }
+
+    /** Gọi mỗi khi quay lại ứng dụng: cập nhật ngày hiện tại và ghi các khoản định kỳ tới hạn. */
+    fun onAppResumed() {
+        today.value = DateUtils.startOfDay()
+        launchAction { repository.applyDueRecurringTransactions() }
     }
 }
 

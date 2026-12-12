@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -21,15 +20,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.smartspend.data.local.entity.BudgetWithProgress
 import com.example.smartspend.data.local.entity.TransactionType
+import com.example.smartspend.ui.components.AnimatedMoney
+import com.example.smartspend.ui.components.MoneyTextField
+import com.example.smartspend.ui.components.animatedProgress
+import com.example.smartspend.ui.components.rememberEntrance
+import com.example.smartspend.ui.components.slideOnReorder
 import com.example.smartspend.ui.theme.AccentAmber
 import com.example.smartspend.ui.theme.ExpenseRed
-import com.example.smartspend.ui.theme.IncomeGreen
 import com.example.smartspend.ui.theme.PrimaryGreen
+import com.example.smartspend.ui.theme.expenseColor
+import com.example.smartspend.ui.theme.incomeColor
 import com.example.smartspend.ui.viewmodel.ExpenseViewModel
 import com.example.smartspend.utils.Formatters
 
@@ -38,8 +42,8 @@ fun BudgetScreen(
     viewModel: ExpenseViewModel,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val budgets by viewModel.budgets.collectAsState()
+    val entrance = rememberEntrance(ready = budgets.isNotEmpty())
     val categories by viewModel.categories.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
@@ -47,7 +51,8 @@ fun BudgetScreen(
     val totalBudgetLimit = budgets.sumOf { it.limitAmount }
     val totalBudgetSpent = budgets.sumOf { it.currentSpent }
     val isOverTotal = totalBudgetLimit > 0 && totalBudgetSpent > totalBudgetLimit
-    val remainingBudget = (totalBudgetLimit - totalBudgetSpent).coerceAtLeast(0.0)
+    // Số âm nghĩa là đã tiêu vượt hạn mức
+    val remainingBudget = if (totalBudgetLimit > 0) totalBudgetLimit - totalBudgetSpent else 0.0
     val monthLabel = Formatters.monthYear()
 
     LazyColumn(
@@ -98,15 +103,10 @@ fun BudgetScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (isOverTotal) {
-                            "-${Formatters.moneyWithUnit(totalBudgetSpent - totalBudgetLimit)}"
-                        } else {
-                            Formatters.moneyWithUnit(remainingBudget)
-                        },
+                    AnimatedMoney(
+                        value = remainingBudget,
                         fontSize = 29.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (isOverTotal) ExpenseRed else PrimaryGreen
+                        color = if (isOverTotal) expenseColor else MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.height(14.dp))
 
@@ -114,15 +114,15 @@ fun BudgetScreen(
                         (totalBudgetSpent / totalBudgetLimit).toFloat().coerceIn(0f, 1f)
                     } else 0f
                     LinearProgressIndicator(
-                        progress = { overallProgress },
+                        progress = animatedProgress(overallProgress, entrance),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(10.dp)
                             .clip(CircleShape),
                         color = when {
-                            overallProgress >= 1f -> ExpenseRed
+                            overallProgress >= 1f -> expenseColor
                             overallProgress >= 0.8f -> AccentAmber
-                            else -> PrimaryGreen
+                            else -> MaterialTheme.colorScheme.primary
                         },
                         trackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
@@ -162,7 +162,7 @@ fun BudgetScreen(
                         Icon(
                             Icons.Default.Warning,
                             contentDescription = null,
-                            tint = if (overCount > 0) ExpenseRed else AccentAmber
+                            tint = if (overCount > 0) expenseColor else AccentAmber
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
@@ -172,7 +172,7 @@ fun BudgetScreen(
                                 else -> "$warningCount danh mục đã dùng trên 80% hạn mức."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (overCount > 0) ExpenseRed else MaterialTheme.colorScheme.onSurface
+                            color = if (overCount > 0) expenseColor else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -218,10 +218,9 @@ fun BudgetScreen(
             items(budgets, key = { it.categoryId }) { item ->
                 BudgetItemRow(
                     budget = item,
-                    onDelete = {
-                        viewModel.deleteBudget(item.categoryId)
-                        Toast.makeText(context, "Đã xóa hạn mức", Toast.LENGTH_SHORT).show()
-                    }
+                    entrance = entrance,
+                    onDelete = { viewModel.deleteBudget(item.categoryId) },
+                    modifier = slideOnReorder()
                 )
             }
         }
@@ -236,7 +235,6 @@ fun BudgetScreen(
             onConfirm = { catId, amount ->
                 viewModel.setBudget(catId, amount)
                 showAddDialog = false
-                Toast.makeText(context, "Đã lưu hạn mức chi tiêu!", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -245,19 +243,21 @@ fun BudgetScreen(
 @Composable
 fun BudgetItemRow(
     budget: BudgetWithProgress,
-    onDelete: () -> Unit
+    entrance: () -> Float,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val isOver = budget.isOverBudget
     val isWarn = budget.isWarning
 
     val statusColor = when {
-        isOver -> ExpenseRed
+        isOver -> expenseColor
         isWarn -> AccentAmber
-        else -> IncomeGreen
+        else -> incomeColor
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -300,7 +300,7 @@ fun BudgetItemRow(
                 IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete",
+                        contentDescription = "Xóa hạn mức",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                         modifier = Modifier.size(20.dp)
                     )
@@ -310,7 +310,7 @@ fun BudgetItemRow(
             Spacer(modifier = Modifier.height(12.dp))
 
             LinearProgressIndicator(
-                progress = { budget.progress.coerceIn(0f, 1f) },
+                progress = animatedProgress(budget.progress.coerceIn(0f, 1f), entrance),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(8.dp)
@@ -335,9 +335,9 @@ fun BudgetItemRow(
 
                 if (isOver) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = ExpenseRed, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = expenseColor, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Vượt hạn mức", color = ExpenseRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Vượt hạn mức", color = expenseColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 } else if (isWarn) {
                     Text("Cận hạn mức", color = AccentAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -388,14 +388,10 @@ fun AddBudgetDialog(
                     }
                 }
 
-                OutlinedTextField(
+                MoneyTextField(
                     value = amountText,
-                    onValueChange = { if (it.all { c -> c.isDigit() }) amountText = it },
-                    label = { Text("Hạn mức tối đa (VNĐ)") },
-                    placeholder = { Text("Ví dụ: 3000000") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = { amountText = it },
+                    label = "Hạn mức tối đa (VNĐ)"
                 )
             }
         },
@@ -413,7 +409,7 @@ fun AddBudgetDialog(
                     }
                     onConfirm(selectedCatId, amount)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryGreen, contentColor = Color.White)
             ) { Text("Lưu hạn mức") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }

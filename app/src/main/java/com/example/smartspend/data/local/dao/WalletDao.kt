@@ -1,6 +1,7 @@
 package com.example.smartspend.data.local.dao
 
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -24,6 +25,9 @@ interface WalletDao {
 
     @Update
     suspend fun updateWallet(wallet: WalletEntity)
+
+    @Delete
+    suspend fun deleteWallet(wallet: WalletEntity)
 
     @Query("SELECT COUNT(*) FROM wallets")
     suspend fun getWalletCount(): Int

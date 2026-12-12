@@ -8,7 +8,7 @@
 
 ### 1. Kiến trúc & cơ sở dữ liệu
 - MVVM (Model – View – ViewModel) + Repository Pattern.
-- Room SQLite phiên bản 3, có migration 2 → 3, hỗ trợ Kotlin Coroutines & Flow.
+- Room SQLite phiên bản 4, có migration 2 → 3 → 4, hỗ trợ Kotlin Coroutines & Flow.
 - Dữ liệu phản ứng thời gian thực, thao tác ghi dữ liệu được bọc trong transaction.
 - Tự động tạo dữ liệu mẫu khi cài mới, không ghi đè dữ liệu người dùng.
 
@@ -22,11 +22,12 @@
 ### 3. FR02 – Quản lý đa ví
 - Nhiều ví: tiền mặt, ngân hàng, ví điện tử…
 - Thẻ tổng tài sản, thu/chi trong tháng, danh sách ví trực quan.
-- Thêm ví mới với số dư ban đầu.
+- Thêm ví mới với số dư ban đầu, đổi tên và xóa ví (báo trước số giao dịch bị xóa theo).
 
 ### 4. FR03 – Chuyển tiền giữa các ví
 - Kiểm tra số dư ví nguồn, cập nhật số dư hai ví.
 - Ghi lịch sử dưới dạng giao dịch nội bộ.
+- Xóa giao dịch chuyển tiền sẽ hủy cả hai chiều và hoàn số dư hai ví.
 - Giao dịch chuyển tiền **không** bị tính vào tổng thu/chi hay hạn mức ngân sách.
 
 ### 5. FR04 – Quét hóa đơn (OCR trên thiết bị)
@@ -38,7 +39,8 @@
 ### 6. FR05 – Thống kê & biểu đồ
 - Biểu đồ Donut tương tác (chạm để xem số tiền/ tỷ lệ).
 - Biểu đồ cột xếp hạng các khoản chi lớn nhất.
-- Thẻ thu nhập, chi tiêu, chênh lệch và thanh cân đối dòng tiền **theo đúng tháng hiện tại**.
+- Thẻ thu nhập, chi tiêu, chênh lệch và thanh cân đối dòng tiền theo tháng được chọn.
+- Xem lại các tháng trước, biểu đồ xu hướng thu/chi 6 tháng.
 
 ### 7. FR06 – Quản lý ngân sách
 - Đặt hạn mức theo danh mục.
@@ -51,7 +53,9 @@
 ### 9. FR08 – Khóa ứng dụng
 - Mã PIN 4 chữ số, màn hình khóa riêng.
 - Tự khóa lại khi ứng dụng ở nền quá 60 giây.
-- Đổi PIN, tắt khóa trong Cài đặt.
+- Đổi PIN, tắt khóa trong Cài đặt (phải nhập PIN hiện tại).
+- PIN được băm PBKDF2 + salt; sai 5 lần bị khóa tạm, thời gian khóa tăng dần.
+- Có khóa thì widget che số tiền, Android 13+ ẩn ảnh xem trước ở màn hình đa nhiệm.
 
 ### 10. FR09 – Giao diện Sáng / Tối
 - Chuyển đổi Light/Dark Mode tức thì, lưu lựa chọn.
@@ -68,11 +72,12 @@
 
 ### 13. FR12 – Sao lưu & khôi phục
 - Sao lưu file `.db` (có WAL checkpoint) và chia sẻ ra ngoài.
-- Khôi phục từ file `.db`, kiểm tra header SQLite trước khi ghi đè.
+- Khôi phục từ file `.db`, mở thử và kiểm tra schema trước khi thay dữ liệu.
+- Bắt đầu với dữ liệu trống (xóa dữ liệu mẫu).
 - Khôi phục dữ liệu mẫu khi cần.
 
 ### 14. FR15 – Cảnh báo chi tiêu (quy tắc nội bộ)
-- Dự báo chi tiêu cuối tháng theo tốc độ chi hiện tại.
+- Dự báo chi tiêu cuối tháng theo tốc độ chi hiện tại (từ ngày 7, khi đã đủ dữ liệu).
 - Cảnh báo sắp chạm / đã vượt hạn mức.
 - Cảnh báo khi dự báo chi vượt thu nhập.
 - **Không sử dụng AI**, toàn bộ tính bằng công thức trong ứng dụng.
@@ -83,16 +88,17 @@
 
 ### 16. FR17 – Mục tiêu tiết kiệm
 - Tạo mục tiêu, số tiền cần tích lũy, hạn hoàn thành.
-- Thanh tiến độ %, nạp thêm tiết kiệm, đánh dấu hoàn thành.
+- Thanh tiến độ %, nạp thêm tiết kiệm từ ví, hoàn tiền về ví khi xóa mục tiêu.
 
 ### 17. FR18 – Giao dịch định kỳ
 - Tự động ghi nhận khoản lặp lại hàng tháng khi mở ứng dụng và đã tới ngày hẹn.
-- Bật/tắt, xóa, chỉ ghi tối đa một lần mỗi tháng.
+- Bật/tắt, xóa, chỉ ghi tối đa một lần mỗi tháng, ghi bù các tháng không mở ứng dụng.
 - Ví dụ: tiền trọ, internet, lương.
 
 ### 18. FR19 – Sổ nợ & cho vay
 - Theo dõi cho vay / đi vay, người liên quan, số tiền, ngày hẹn trả.
-- Tổng hợp chênh lệch, đánh dấu đã trả, mở lại, xóa.
+- Tổng hợp chênh lệch, đánh dấu đã trả, mở lại, xóa, cảnh báo quá hạn.
+- Có thể liên kết với ví để số dư tự thay đổi khi cho vay / thu nợ / trả nợ.
 
 ### 19. FR20 – Widget màn hình chính
 - Hiển thị tổng số dư và chi tiêu tháng.
@@ -100,7 +106,8 @@
 - Tự cập nhật định kỳ và khi ứng dụng đóng.
 
 ## II. KIỂM THỬ & ĐÓNG GÓI
-- `./gradlew assembleDebug` build thành công.
+- `./gradlew assembleDebug` build thành công (Gradle chạy bằng JDK 17 hoặc 21).
+- `./gradlew testDebugUnitTest`: 42 test cho nghiệp vụ, database, migration, khôi phục, PIN và giao diện.
 - `./gradlew lintDebug` kiểm tra tĩnh (xem báo cáo trong `app/build/reports/lint-results-debug.html`).
 - Đóng gói APK debug: `app/build/outputs/apk/debug/app-debug.apk`.
 

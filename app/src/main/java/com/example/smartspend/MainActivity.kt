@@ -1,13 +1,21 @@
 package com.example.smartspend
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
@@ -15,19 +23,36 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TrackChanges
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.edit
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.lifecycleScope
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.smartspend.data.local.AppDatabase
 import com.example.smartspend.data.repository.ExpenseRepository
+import com.example.smartspend.ui.components.popScale
 import com.example.smartspend.ui.screens.AddTransactionScreen
 import com.example.smartspend.ui.screens.AppLockScreen
 import com.example.smartspend.ui.screens.BudgetScreen
@@ -39,51 +64,57 @@ import com.example.smartspend.ui.theme.PrimaryGreen
 import com.example.smartspend.ui.theme.SmartExpenseTheme
 import com.example.smartspend.ui.viewmodel.ExpenseViewModel
 import com.example.smartspend.ui.viewmodel.ExpenseViewModelFactory
+import com.example.smartspend.utils.AppPrefs
 import com.example.smartspend.utils.BiometricHelper
+import com.example.smartspend.utils.PinManager
+import com.example.smartspend.widget.SmartSpendWidgetProvider
+
+/**
+ * Trạng thái khóa sống trong ViewModel: giữ nguyên khi xoay màn hình,
+ * nhưng mất đi (tức là khóa lại) khi tiến trình bị hệ thống thu hồi.
+ */
+class AppLockViewModel : ViewModel() {
+    var isUnlocked by mutableStateOf(false)
+
+    /** Thời điểm ứng dụng xuống nền, theo elapsedRealtime để đổi giờ máy không ảnh hưởng. */
+    var stoppedAt: Long? = null
+}
 
 class MainActivity : FragmentActivity() {
 
     private lateinit var viewModel: ExpenseViewModel
-
-    private var isUnlocked = mutableStateOf(true)
-    private var pinEnabled = mutableStateOf(false)
-    private var savedPin = mutableStateOf("")
-    private var biometricEnabled = mutableStateOf(false)
-    private var pendingAddTransaction = mutableStateOf(false)
-    private var lastStoppedAt = 0L
+    private lateinit var lock: AppLockViewModel
+    private lateinit var pinManager: PinManager
+    private var pendingAddTransaction by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val database = AppDatabase.getDatabase(applicationContext, lifecycleScope)
-        val repository = ExpenseRepository(database)
-        val factory = ExpenseViewModelFactory(repository)
-        viewModel = ViewModelProvider(this, factory)[ExpenseViewModel::class.java]
+        val repository = ExpenseRepository(AppDatabase.getDatabase(applicationContext))
+        viewModel = ViewModelProvider(this, ExpenseViewModelFactory(repository))[ExpenseViewModel::class.java]
+        lock = ViewModelProvider(this)[AppLockViewModel::class.java]
+        pinManager = PinManager(applicationContext)
+        hideFromRecentsWhenProtected()
 
-        val retainedUnlocked = lastNonConfigurationInstance as? Boolean
-        if (retainedUnlocked != null) {
-            isUnlocked.value = retainedUnlocked
-        }
-        refreshSecurityState(lockImmediately = retainedUnlocked == null)
-        pendingAddTransaction.value = intent.getBooleanExtra(EXTRA_OPEN_ADD_TRANSACTION, false)
+        // Khi Activity được tạo lại (xoay màn hình), intent cũ vẫn còn nên không xử lý lần nữa
+        if (savedInstanceState == null) handleIntent(intent)
 
         setContent {
-            val sharedPrefs = remember { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
+            val prefs = remember { getSharedPreferences(AppPrefs.NAME, MODE_PRIVATE) }
             val systemDark = isSystemInDarkTheme()
-            val isDarkMode = remember { mutableStateOf(sharedPrefs.getBoolean("dark_mode", systemDark)) }
+            var isDarkMode by remember { mutableStateOf(prefs.getBoolean(AppPrefs.DARK_MODE, systemDark)) }
 
-            SmartExpenseTheme(darkTheme = isDarkMode.value) {
-                if (!isUnlocked.value) {
+            SmartExpenseTheme(darkTheme = isDarkMode) {
+                if (pinManager.isEnabled && !lock.isUnlocked) {
                     AppLockScreen(
-                        correctPin = savedPin.value,
-                        biometricEnabled = biometricEnabled.value,
-                        onUnlockSuccess = { isUnlocked.value = true },
+                        pinManager = pinManager,
+                        onUnlockSuccess = { lock.isUnlocked = true },
                         onBiometricUnlock = {
                             BiometricHelper.authenticate(
                                 activity = this@MainActivity,
-                                onSuccess = { isUnlocked.value = true },
-                                onError = { /* Giữ màn hình khóa và cho phép nhập PIN */ },
+                                onSuccess = { lock.isUnlocked = true },
+                                onError = { Toast.makeText(this@MainActivity, it, Toast.LENGTH_SHORT).show() },
                                 onCancel = { /* Người dùng chọn nhập PIN */ }
                             )
                         }
@@ -91,14 +122,19 @@ class MainActivity : FragmentActivity() {
                 } else {
                     MainAppNav(
                         viewModel = viewModel,
-                        isDarkMode = isDarkMode.value,
+                        isDarkMode = isDarkMode,
                         onToggleDarkMode = {
-                            isDarkMode.value = it
-                            sharedPrefs.edit().putBoolean("dark_mode", it).apply()
+                            isDarkMode = it
+                            prefs.edit { putBoolean(AppPrefs.DARK_MODE, it) }
                         },
-                        pendingAddTransaction = pendingAddTransaction.value,
-                        onPendingAddHandled = { pendingAddTransaction.value = false },
-                        onSecurityChanged = { refreshSecurityState(lockImmediately = false) }
+                        pendingAddTransaction = pendingAddTransaction,
+                        onPendingAddHandled = { pendingAddTransaction = false },
+                        onSecurityChanged = {
+                            // Người vừa đổi cài đặt đã ở trong ứng dụng, không bắt nhập PIN ngay
+                            lock.isUnlocked = true
+                            hideFromRecentsWhenProtected()
+                            SmartSpendWidgetProvider.refresh(applicationContext)
+                        }
                     )
                 }
             }
@@ -108,47 +144,52 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_OPEN_ADD_TRANSACTION, false)) {
-            pendingAddTransaction.value = true
-        }
+        handleIntent(intent)
     }
 
-    /** Giữ trạng thái mở khóa khi xoay màn hình, nhưng khóa lại nếu tiến trình bị tạo mới. */
-    override fun onRetainCustomNonConfigurationInstance(): Any {
-        return isUnlocked.value
+    private fun handleIntent(intent: Intent) {
+        if (intent.getBooleanExtra(EXTRA_OPEN_ADD_TRANSACTION, false)) pendingAddTransaction = true
     }
 
     override fun onStart() {
         super.onStart()
-        val elapsed = System.currentTimeMillis() - lastStoppedAt
-        if (lastStoppedAt > 0 && elapsed > LOCK_GRACE_PERIOD_MS) {
-            refreshSecurityState(lockImmediately = true)
+        val stoppedAt = lock.stoppedAt
+        if (stoppedAt != null && SystemClock.elapsedRealtime() - stoppedAt > LOCK_GRACE_PERIOD_MS) {
+            lock.isUnlocked = false
         }
-        viewModel.applyDueRecurringTransactions()
+        lock.stoppedAt = null
+        viewModel.onAppResumed()
     }
 
     override fun onStop() {
-        lastStoppedAt = System.currentTimeMillis()
-        com.example.smartspend.widget.SmartSpendWidgetProvider.refresh(applicationContext)
+        lock.stoppedAt = SystemClock.elapsedRealtime()
+        SmartSpendWidgetProvider.refresh(applicationContext)
         super.onStop()
     }
 
-    private fun refreshSecurityState(lockImmediately: Boolean) {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        pinEnabled.value = prefs.getBoolean("pin_enabled", false)
-        savedPin.value = prefs.getString("app_pin", "") ?: ""
-        biometricEnabled.value = prefs.getBoolean("biometric_enabled", false)
-
-        val shouldLock = pinEnabled.value && savedPin.value.isNotBlank()
-        isUnlocked.value = !shouldLock || (!lockImmediately && isUnlocked.value)
+    /** Ẩn ảnh xem trước ở màn hình đa nhiệm khi có khóa, để không lộ số dư. */
+    private fun hideFromRecentsWhenProtected() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(!pinManager.isEnabled)
+        }
     }
 
     companion object {
         const val EXTRA_OPEN_ADD_TRANSACTION = "com.example.smartspend.OPEN_ADD_TRANSACTION"
-        private const val PREFS_NAME = "smart_spend_prefs"
-        private const val LOCK_GRACE_PERIOD_MS = 300_000L
+        private const val LOCK_GRACE_PERIOD_MS = 60_000L
     }
 }
+
+private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
+    HOME("home", "Trang chủ", Icons.Default.Home),
+    BUDGET("budget", "Ngân sách", Icons.Default.AccountBalanceWallet),
+    PLAN("plan", "Kế hoạch", Icons.Default.TrackChanges),
+    STATISTICS("statistics", "Thống kê", Icons.Default.PieChart),
+    SETTINGS("settings", "Cài đặt", Icons.Default.Settings)
+}
+
+private const val ADD_TRANSACTION = "add_transaction"
+private const val FORM_ANIMATION_MS = 150
 
 @Composable
 fun MainAppNav(
@@ -159,15 +200,19 @@ fun MainAppNav(
     onPendingAddHandled: () -> Unit,
     onSecurityChanged: () -> Unit
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    }
+
     LaunchedEffect(pendingAddTransaction, currentRoute) {
-        if (pendingAddTransaction) {
-            if (currentRoute != "add_transaction") {
-                navController.navigate("add_transaction")
-            }
+        // Chờ NavHost sẵn sàng (có route hiện tại) rồi mới điều hướng
+        if (pendingAddTransaction && currentRoute != null) {
+            navController.navigate(ADD_TRANSACTION) { launchSingleTop = true }
             onPendingAddHandled()
         }
     }
@@ -175,47 +220,36 @@ fun MainAppNav(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
-            if (currentRoute != "add_transaction") {
+            if (currentRoute != ADD_TRANSACTION) {
                 NavigationBar {
-                    NavigationBarItem(
-                        selected = currentRoute == "home",
-                        onClick = { navigateTab(navController, currentRoute, "home") },
-                        icon = { Icon(Icons.Default.Home, contentDescription = "Trang chủ") },
-                        label = { Text("Trang chủ") }
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == "budget",
-                        onClick = { navigateTab(navController, currentRoute, "budget") },
-                        icon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = "Ngân sách") },
-                        label = { Text("Ngân sách") }
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == "plan",
-                        onClick = { navigateTab(navController, currentRoute, "plan") },
-                        icon = { Icon(Icons.Default.TrackChanges, contentDescription = "Kế hoạch") },
-                        label = { Text("Kế hoạch") }
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == "statistics",
-                        onClick = { navigateTab(navController, currentRoute, "statistics") },
-                        icon = { Icon(Icons.Default.PieChart, contentDescription = "Thống kê") },
-                        label = { Text("Thống kê") }
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == "settings",
-                        onClick = { navigateTab(navController, currentRoute, "settings") },
-                        icon = { Icon(Icons.Default.Settings, contentDescription = "Cài đặt") },
-                        label = { Text("Cài đặt") }
-                    )
+                    Tab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentRoute == tab.route,
+                            onClick = { navController.openTab(tab) },
+                            icon = {
+                                Icon(
+                                    tab.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.popScale(
+                                        active = currentRoute == tab.route,
+                                        inactiveScale = 1f,
+                                        activeScale = 1.15f
+                                    )
+                                )
+                            },
+                            // Máy hẹp 360dp hoặc font hệ thống rộng: nhãn phải luôn nằm trên một dòng
+                            label = { Text(tab.label, fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                        )
+                    }
                 }
             }
         },
         floatingActionButton = {
-            if (currentRoute != "add_transaction") {
+            if (currentRoute != ADD_TRANSACTION) {
                 FloatingActionButton(
-                    onClick = { navController.navigate("add_transaction") },
+                    onClick = { navController.navigate(ADD_TRANSACTION) { launchSingleTop = true } },
                     containerColor = PrimaryGreen,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    contentColor = Color.White,
                     shape = CircleShape,
                     modifier = Modifier.padding(bottom = 8.dp)
                 ) {
@@ -226,25 +260,21 @@ fun MainAppNav(
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = "home",
-            modifier = Modifier.padding(innerPadding)
+            startDestination = Tab.HOME.route,
+            modifier = Modifier.padding(innerPadding),
+            // Mặc định Navigation Compose làm mờ chéo 700 ms, khiến việc đổi tab có cảm giác chậm
+            enterTransition = { EnterTransition.None },
+            exitTransition = { ExitTransition.None },
+            popEnterTransition = { EnterTransition.None },
+            popExitTransition = { ExitTransition.None }
         ) {
-            composable("home") {
-                HomeScreen(
-                    viewModel = viewModel,
-                    onNavigateToPlan = { navigateTab(navController, currentRoute, "plan") }
-                )
+            composable(Tab.HOME.route) {
+                HomeScreen(viewModel = viewModel, onNavigateToPlan = { navController.openTab(Tab.PLAN) })
             }
-            composable("budget") {
-                BudgetScreen(viewModel = viewModel)
-            }
-            composable("plan") {
-                PlanScreen(viewModel = viewModel)
-            }
-            composable("statistics") {
-                StatisticsScreen(viewModel = viewModel)
-            }
-            composable("settings") {
+            composable(Tab.BUDGET.route) { BudgetScreen(viewModel = viewModel) }
+            composable(Tab.PLAN.route) { PlanScreen(viewModel = viewModel) }
+            composable(Tab.STATISTICS.route) { StatisticsScreen(viewModel = viewModel) }
+            composable(Tab.SETTINGS.route) {
                 SettingsScreen(
                     viewModel = viewModel,
                     isDarkMode = isDarkMode,
@@ -252,26 +282,27 @@ fun MainAppNav(
                     onSecurityChanged = onSecurityChanged
                 )
             }
-            composable("add_transaction") {
+            composable(
+                route = ADD_TRANSACTION,
+                // Trượt nhẹ lên để phân biệt "mở form" với "đổi tab"
+                enterTransition = {
+                    slideInVertically(tween(FORM_ANIMATION_MS)) { it / 12 } + fadeIn(tween(FORM_ANIMATION_MS))
+                }
+            ) {
                 AddTransactionScreen(
                     viewModel = viewModel,
-                    onBack = { navController.popBackStack() }
+                    // Chỉ lùi khi còn ở màn hình này, tránh bấm hai lần làm NavHost trống
+                    onBack = { navController.popBackStack(ADD_TRANSACTION, inclusive = true) }
                 )
             }
         }
     }
 }
 
-private fun navigateTab(
-    navController: androidx.navigation.NavHostController,
-    currentRoute: String?,
-    route: String
-) {
-    if (currentRoute != route) {
-        navController.navigate(route) {
-            popUpTo("home") { saveState = true }
-            launchSingleTop = true
-            restoreState = true
-        }
+private fun NavHostController.openTab(tab: Tab) {
+    navigate(tab.route) {
+        popUpTo(Tab.HOME.route) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
     }
 }

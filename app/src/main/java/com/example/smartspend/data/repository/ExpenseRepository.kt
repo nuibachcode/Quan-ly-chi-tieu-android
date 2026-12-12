@@ -13,8 +13,12 @@ import com.example.smartspend.data.local.entity.TransactionEntity
 import com.example.smartspend.data.local.entity.TransactionType
 import com.example.smartspend.data.local.entity.TransactionWithDetails
 import com.example.smartspend.data.local.entity.WalletEntity
+import com.example.smartspend.domain.BusinessException
+import com.example.smartspend.domain.RecurringSchedule
+import com.example.smartspend.utils.DateUtils
+import com.example.smartspend.utils.Formatters
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
-import java.util.Calendar
 
 class ExpenseRepository(private val db: AppDatabase) {
 
@@ -47,14 +51,13 @@ class ExpenseRepository(private val db: AppDatabase) {
     fun getBudgetsWithProgress(startOfMonth: Long, endOfMonth: Long): Flow<List<BudgetWithProgress>> =
         budgetDao.getBudgetsWithProgress(startOfMonth, endOfMonth)
 
-    fun getCategoriesByType(type: TransactionType): Flow<List<CategoryEntity>> =
-        categoryDao.getCategoriesByType(type)
-
     fun getTotalIncome(startTime: Long, endTime: Long): Flow<Double?> =
         transactionDao.getTotalIncome(startTime, endTime)
 
     fun getTotalExpense(startTime: Long, endTime: Long): Flow<Double?> =
         transactionDao.getTotalExpense(startTime, endTime)
+
+    // ---------------------- Giao dịch (FR01) ----------------------
 
     suspend fun insertTransaction(
         amount: Double,
@@ -64,68 +67,75 @@ class ExpenseRepository(private val db: AppDatabase) {
         note: String,
         timestamp: Long = System.currentTimeMillis()
     ) {
+        requirePositive(amount)
         db.withTransaction {
-            val transaction = TransactionEntity(
-                amount = amount,
-                type = type,
-                categoryId = categoryId,
-                walletId = walletId,
-                timestamp = timestamp,
-                note = note
+            if (type == TransactionType.EXPENSE) requireBalance(walletId, amount)
+            record(
+                TransactionEntity(
+                    amount = amount,
+                    type = type,
+                    categoryId = categoryId,
+                    walletId = walletId,
+                    timestamp = timestamp,
+                    note = note
+                )
             )
-            transactionDao.insertTransaction(transaction)
-            adjustWalletForTransaction(transaction)
         }
     }
 
     suspend fun updateTransaction(
-        oldTransaction: TransactionWithDetails,
+        id: Long,
         newAmount: Double,
         newType: TransactionType,
         newCategoryId: Long,
         newWalletId: Long,
         newNote: String,
-        newTimestamp: Long = oldTransaction.timestamp
+        newTimestamp: Long
     ) {
-        if (oldTransaction.isTransfer) return
+        requirePositive(newAmount)
         db.withTransaction {
-            // Hoàn lại số dư ví cũ như thể đã hủy giao dịch cũ
-            walletDao.adjustBalance(oldTransaction.walletId, rollbackAmount(oldTransaction))
+            // Đọc lại từ DB: dữ liệu trên màn hình có thể đã cũ
+            val current = transactionDao.getById(id)
+                ?: throw BusinessException("Giao dịch không còn tồn tại")
+            if (current.isTransfer) throw BusinessException("Không thể sửa giao dịch nội bộ")
 
-            val updatedEntity = TransactionEntity(
-                id = oldTransaction.id,
+            // Hoàn số dư của giao dịch cũ trước, rồi mới kiểm tra và áp dụng giao dịch mới
+            walletDao.adjustBalance(current.walletId, -current.signedAmount())
+            if (newType == TransactionType.EXPENSE) requireBalance(newWalletId, newAmount)
+
+            val updated = current.copy(
                 amount = newAmount,
                 type = newType,
                 categoryId = newCategoryId,
                 walletId = newWalletId,
                 timestamp = newTimestamp,
-                note = newNote,
-                receiptImagePath = oldTransaction.receiptImagePath,
-                isTransfer = false
+                note = newNote
             )
-            transactionDao.updateTransaction(updatedEntity)
-            walletDao.adjustBalance(newWalletId, applyAmount(updatedEntity))
+            transactionDao.updateTransaction(updated)
+            walletDao.adjustBalance(newWalletId, updated.signedAmount())
         }
     }
 
-    suspend fun deleteTransaction(transaction: TransactionWithDetails) {
-        if (transaction.isTransfer) return
+    /** Xóa giao dịch và hoàn số dư. Giao dịch chuyển ví được xóa cả hai chiều. */
+    suspend fun deleteTransaction(id: Long) {
         db.withTransaction {
-            val entity = TransactionEntity(
-                id = transaction.id,
-                amount = transaction.amount,
-                type = transaction.type,
-                categoryId = transaction.categoryId,
-                walletId = transaction.walletId,
-                timestamp = transaction.timestamp,
-                note = transaction.note,
-                receiptImagePath = transaction.receiptImagePath,
-                isTransfer = transaction.isTransfer
-            )
-            transactionDao.deleteTransaction(entity)
-            walletDao.adjustBalance(transaction.walletId, rollbackAmount(transaction))
+            // Nếu đã bị xóa (ví dụ bấm hai lần) thì dừng, tránh hoàn tiền hai lần
+            val target = transactionDao.getById(id) ?: return@withTransaction
+            val rows = when {
+                !target.isTransfer -> listOf(target)
+                target.transferGroupId != null -> transactionDao.getByTransferGroup(target.transferGroupId)
+                else -> throw BusinessException(
+                    "Khoản này thuộc mục tiêu tiết kiệm hoặc sổ nợ, hãy xử lý tại tab Kế hoạch"
+                )
+            }
+            rows.forEach { row ->
+                transactionDao.deleteTransaction(row)
+                walletDao.adjustBalance(row.walletId, -row.signedAmount())
+            }
         }
     }
+
+    // ---------------------- Ví (FR02, FR03) ----------------------
 
     suspend fun transferBetweenWallets(
         fromWalletId: Long,
@@ -133,48 +143,64 @@ class ExpenseRepository(private val db: AppDatabase) {
         amount: Double,
         note: String
     ) {
-        if (fromWalletId == toWalletId || amount <= 0.0) return
+        requirePositive(amount)
+        if (fromWalletId == toWalletId) throw BusinessException("Ví nguồn và ví đích phải khác nhau")
         db.withTransaction {
-            val source = walletDao.getWalletById(fromWalletId)
-                ?: throw IllegalArgumentException("Không tìm thấy ví nguồn")
-            if (source.balance < amount) {
-                throw IllegalArgumentException("Số dư ví ${source.name} không đủ")
-            }
+            val source = requireBalance(fromWalletId, amount)
             val target = walletDao.getWalletById(toWalletId)
-                ?: throw IllegalArgumentException("Không tìm thấy ví đích")
-
-            val expenseCategory = ensureSystemCategory("Chuyển tiền", TransactionType.EXPENSE)
-            val incomeCategory = ensureSystemCategory("Nhận chuyển tiền", TransactionType.INCOME)
-
+                ?: throw BusinessException("Không tìm thấy ví đích")
+            val groupId = UUID.randomUUID().toString()
             val timestamp = System.currentTimeMillis()
-            val transferNote = note.ifBlank { "Chuyển tiền giữa các ví" }
+            val suffix = if (note.isBlank()) "" else " • $note"
 
-            transactionDao.insertTransaction(
-                TransactionEntity(
-                    amount = amount,
-                    type = TransactionType.EXPENSE,
-                    categoryId = expenseCategory.id,
-                    walletId = fromWalletId,
-                    timestamp = timestamp,
-                    note = "Chuyển đến ${target.name} • $transferNote",
-                    isTransfer = true
-                )
+            recordInternal(
+                SystemCategory.TRANSFER_OUT, source.id, amount,
+                "Chuyển đến ${target.name}$suffix", groupId, timestamp
             )
-            transactionDao.insertTransaction(
-                TransactionEntity(
-                    amount = amount,
-                    type = TransactionType.INCOME,
-                    categoryId = incomeCategory.id,
-                    walletId = toWalletId,
-                    timestamp = timestamp + 1,
-                    note = "Nhận từ ${source.name} • $transferNote",
-                    isTransfer = true
-                )
+            recordInternal(
+                SystemCategory.TRANSFER_IN, target.id, amount,
+                "Nhận từ ${source.name}$suffix", groupId, timestamp + 1
             )
-            walletDao.adjustBalance(fromWalletId, -amount)
-            walletDao.adjustBalance(toWalletId, amount)
         }
     }
+
+    suspend fun addWallet(name: String, initialBalance: Double) {
+        db.withTransaction {
+            requireUniqueWalletName(name, exceptId = null)
+            walletDao.insertWallet(
+                WalletEntity(name = name, balance = initialBalance, iconName = "CreditCard", colorHex = "#1E88E5")
+            )
+        }
+    }
+
+    suspend fun renameWallet(walletId: Long, name: String) {
+        db.withTransaction {
+            requireUniqueWalletName(name, exceptId = walletId)
+            val wallet = walletDao.getWalletById(walletId) ?: return@withTransaction
+            walletDao.updateWallet(wallet.copy(name = name))
+        }
+    }
+
+    suspend fun countWalletTransactions(walletId: Long): Int = transactionDao.countByWallet(walletId)
+
+    /** Xóa ví; khóa ngoại CASCADE xóa luôn giao dịch và khoản định kỳ của ví đó. */
+    suspend fun deleteWallet(walletId: Long) {
+        db.withTransaction {
+            val wallet = walletDao.getWalletById(walletId) ?: return@withTransaction
+            if (walletDao.getWalletCount() <= 1) throw BusinessException("Cần giữ lại ít nhất một ví")
+            debtDao.unlinkWallet(walletId)
+            walletDao.deleteWallet(wallet)
+        }
+    }
+
+    private suspend fun requireUniqueWalletName(name: String, exceptId: Long?) {
+        if (name.isBlank()) throw BusinessException("Vui lòng nhập tên ví")
+        if (walletDao.getAllWalletsOnce().any { it.id != exceptId && it.name.equals(name, ignoreCase = true) }) {
+            throw BusinessException("Đã có ví tên '$name'")
+        }
+    }
+
+    // ---------------------- Ngân sách & danh mục (FR06) ----------------------
 
     suspend fun setBudget(categoryId: Long, limitAmount: Double) {
         db.withTransaction {
@@ -188,27 +214,27 @@ class ExpenseRepository(private val db: AppDatabase) {
         budgetDao.deleteBudgetByCategoryId(categoryId)
     }
 
-    suspend fun addWallet(name: String, initialBalance: Double) {
-        walletDao.insertWallet(
-            WalletEntity(
-                name = name,
-                balance = initialBalance,
-                iconName = "CreditCard",
-                colorHex = "#1E88E5"
+    suspend fun addCategory(name: String, type: TransactionType, iconName: String, colorHex: String) {
+        db.withTransaction {
+            if (categoryDao.getAllCategoriesOnce().any { it.type == type && it.name.equals(name, ignoreCase = true) }) {
+                throw BusinessException("Đã có danh mục '$name'")
+            }
+            categoryDao.insertCategory(
+                CategoryEntity(name = name, type = type, iconName = iconName, colorHex = colorHex, isDefault = false)
             )
-        )
+        }
     }
 
-    suspend fun addCategory(name: String, type: TransactionType, iconName: String, colorHex: String) {
-        categoryDao.insertCategory(
-            CategoryEntity(
-                name = name,
-                type = type,
-                iconName = iconName,
-                colorHex = colorHex,
-                isDefault = false
-            )
-        )
+    /** Chỉ xóa danh mục tự tạo và chưa được dùng, để CASCADE không cuốn theo lịch sử giao dịch. */
+    suspend fun deleteCategory(category: CategoryEntity) {
+        if (category.isDefault || category.isSystem) throw BusinessException("Không thể xóa danh mục mặc định")
+        db.withTransaction {
+            val used = transactionDao.countByCategory(category.id) + recurringDao.countByCategory(category.id)
+            if (used > 0) {
+                throw BusinessException("Danh mục '${category.name}' đang được $used giao dịch sử dụng")
+            }
+            categoryDao.deleteCategory(category)
+        }
     }
 
     // ---------------------- Mục tiêu tiết kiệm (FR17) ----------------------
@@ -231,19 +257,35 @@ class ExpenseRepository(private val db: AppDatabase) {
         )
     }
 
-    suspend fun updateSavingsGoal(goal: SavingsGoalEntity) {
-        savingsGoalDao.updateGoal(goal)
+    /**
+     * Nạp tiền cho mục tiêu. Nếu chọn ví, tiền được trừ khỏi ví thật sự;
+     * [walletId] = null nghĩa là tiền đến từ bên ngoài ứng dụng.
+     * @return số tiền thực nạp, không vượt quá phần còn thiếu.
+     */
+    suspend fun contributeToGoal(goalId: Long, amount: Double, walletId: Long?): Double {
+        requirePositive(amount)
+        return db.withTransaction {
+            val goal = savingsGoalDao.getById(goalId) ?: throw BusinessException("Mục tiêu không còn tồn tại")
+            val accepted = amount.coerceAtMost(goal.targetAmount - goal.savedAmount)
+            if (accepted <= 0) throw BusinessException("Mục tiêu đã hoàn thành")
+            if (walletId != null) {
+                requireBalance(walletId, accepted)
+                recordInternal(SystemCategory.SAVING_OUT, walletId, accepted, "Nạp mục tiêu ${goal.name}")
+            }
+            savingsGoalDao.updateGoal(goal.copy(savedAmount = goal.savedAmount + accepted))
+            accepted
+        }
     }
 
-    suspend fun contributeToGoal(goal: SavingsGoalEntity, amount: Double) {
-        if (amount <= 0) return
-        savingsGoalDao.updateGoal(
-            goal.copy(savedAmount = (goal.savedAmount + amount).coerceAtMost(goal.targetAmount))
-        )
-    }
-
-    suspend fun deleteSavingsGoal(goal: SavingsGoalEntity) {
-        savingsGoalDao.deleteGoal(goal)
+    /** Xóa mục tiêu; nếu chọn ví thì số tiền đã tích lũy được chuyển về ví đó. */
+    suspend fun deleteSavingsGoal(goalId: Long, refundWalletId: Long?) {
+        db.withTransaction {
+            val goal = savingsGoalDao.getById(goalId) ?: return@withTransaction
+            if (refundWalletId != null && goal.savedAmount > 0) {
+                recordInternal(SystemCategory.SAVING_IN, refundWalletId, goal.savedAmount, "Rút từ mục tiêu ${goal.name}")
+            }
+            savingsGoalDao.deleteGoal(goal)
+        }
     }
 
     // ---------------------- Giao dịch định kỳ (FR18) ----------------------
@@ -257,6 +299,7 @@ class ExpenseRepository(private val db: AppDatabase) {
         note: String,
         dayOfMonth: Int
     ) {
+        requirePositive(amount)
         recurringDao.insertRecurring(
             RecurringTransactionEntity(
                 title = title,
@@ -266,13 +309,20 @@ class ExpenseRepository(private val db: AppDatabase) {
                 walletId = walletId,
                 note = note,
                 dayOfMonth = dayOfMonth.coerceIn(1, 31),
-                lastAppliedAt = System.currentTimeMillis()
+                // Tính từ đầu hôm nay: kỳ của hôm nay và sau này được ghi, các ngày đã qua thì không
+                lastAppliedAt = DateUtils.startOfDay() - 1
             )
         )
     }
 
     suspend fun toggleRecurring(recurring: RecurringTransactionEntity, enabled: Boolean) {
-        recurringDao.updateRecurring(recurring.copy(isEnabled = enabled))
+        // Khi bật lại, bỏ qua các kỳ rơi vào thời gian đang tắt
+        val lastApplied = if (enabled && !recurring.isEnabled) {
+            maxOf(recurring.lastAppliedAt ?: 0L, DateUtils.startOfDay() - 1)
+        } else {
+            recurring.lastAppliedAt
+        }
+        recurringDao.updateRecurring(recurring.copy(isEnabled = enabled, lastAppliedAt = lastApplied))
     }
 
     suspend fun deleteRecurring(recurring: RecurringTransactionEntity) {
@@ -280,44 +330,29 @@ class ExpenseRepository(private val db: AppDatabase) {
     }
 
     /**
-     * Tự động ghi nhận các giao dịch định kỳ đã tới ngày hẹn trong tháng.
-     * Mỗi giao dịch chỉ được tạo tối đa một lần trong một tháng.
+     * Ghi nhận mọi kỳ đã tới hạn, kể cả các tháng người dùng không mở ứng dụng.
+     * Chạy trong một transaction nên gọi đồng thời nhiều lần cũng không ghi trùng.
+     * Khoản định kỳ là khoản chắc chắn phát sinh nên không bị chặn khi ví thiếu tiền.
      */
-    suspend fun applyDueRecurringTransactions(): Int = db.withTransaction {
-        val now = Calendar.getInstance()
-        val startOfMonth = Calendar.getInstance().apply {
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        val currentDay = now.get(Calendar.DAY_OF_MONTH)
-        val maxDay = now.getActualMaximum(Calendar.DAY_OF_MONTH)
-
+    suspend fun applyDueRecurringTransactions(now: Long = System.currentTimeMillis()): Int = db.withTransaction {
         var appliedCount = 0
         recurringDao.getEnabledRecurringOnce().forEach { recurring ->
-            val targetDay = recurring.dayOfMonth.coerceAtMost(maxDay)
-            val appliedThisMonth = recurring.lastAppliedAt?.let { it >= startOfMonth } ?: false
-            if (!appliedThisMonth && currentDay >= targetDay) {
-                    val transaction = TransactionEntity(
+            val dueDates = RecurringSchedule.dueDates(recurring.dayOfMonth, recurring.lastAppliedAt, now)
+            dueDates.forEach { due ->
+                record(
+                    TransactionEntity(
                         amount = recurring.amount,
                         type = recurring.type,
                         categoryId = recurring.categoryId,
                         walletId = recurring.walletId,
-                        timestamp = Calendar.getInstance().apply {
-                            set(Calendar.DAY_OF_MONTH, targetDay)
-                            set(Calendar.HOUR_OF_DAY, 0)
-                            set(Calendar.MINUTE, 1)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }.timeInMillis,
+                        timestamp = due,
                         note = recurring.note.ifBlank { recurring.title }
                     )
-                transactionDao.insertTransaction(transaction)
-                adjustWalletForTransaction(transaction)
-                recurringDao.updateRecurring(recurring.copy(lastAppliedAt = System.currentTimeMillis()))
-                appliedCount++
+                )
+            }
+            if (dueDates.isNotEmpty()) {
+                recurringDao.updateRecurring(recurring.copy(lastAppliedAt = dueDates.last()))
+                appliedCount += dueDates.size
             }
         }
         appliedCount
@@ -325,228 +360,174 @@ class ExpenseRepository(private val db: AppDatabase) {
 
     // ---------------------- Sổ nợ (FR19) ----------------------
 
+    /** Thêm khoản nợ. Nếu chọn ví: cho vay sẽ trừ tiền, đi vay sẽ cộng tiền vào ví. */
     suspend fun addDebt(
         personName: String,
         amount: Double,
         type: DebtType,
         dueDate: Long?,
-        note: String
+        note: String,
+        walletId: Long?
     ) {
-        debtDao.insertDebt(
-            DebtEntity(
+        requirePositive(amount)
+        db.withTransaction {
+            val debt = DebtEntity(
                 personName = personName,
                 amount = amount,
                 type = type,
                 dueDate = dueDate,
-                note = note
+                note = note,
+                walletId = walletId
             )
-        )
+            debtDao.insertDebt(debt)
+            moveDebtMoney(debt, opening = true)
+        }
     }
 
-    suspend fun setDebtSettled(debt: DebtEntity, settled: Boolean) {
-        debtDao.updateDebt(debt.copy(isSettled = settled))
+    suspend fun setDebtSettled(debtId: Long, settled: Boolean) {
+        db.withTransaction {
+            val debt = debtDao.getById(debtId) ?: return@withTransaction
+            if (debt.isSettled == settled) return@withTransaction
+            debtDao.updateDebt(debt.copy(isSettled = settled))
+            moveDebtMoney(debt, opening = !settled)
+        }
     }
 
-    suspend fun deleteDebt(debt: DebtEntity) {
-        debtDao.deleteDebt(debt)
+    /** Xóa khoản chưa trả được xem như hủy khoản vay: tiền quay về trạng thái trước khi vay. */
+    suspend fun deleteDebt(debtId: Long) {
+        db.withTransaction {
+            val debt = debtDao.getById(debtId) ?: return@withTransaction
+            if (!debt.isSettled) moveDebtMoney(debt, opening = false)
+            debtDao.deleteDebt(debt)
+        }
+    }
+
+    /** [opening] = true: lúc giao tiền vay; false: lúc hoàn trả. */
+    private suspend fun moveDebtMoney(debt: DebtEntity, opening: Boolean) {
+        val walletId = debt.walletId ?: return
+        val category = when (debt.type) {
+            DebtType.LENT -> if (opening) SystemCategory.LEND else SystemCategory.COLLECT
+            DebtType.BORROWED -> if (opening) SystemCategory.BORROW else SystemCategory.REPAY
+        }
+        if (category.type == TransactionType.EXPENSE) requireBalance(walletId, debt.amount)
+        recordInternal(category, walletId, debt.amount, "${category.label}: ${debt.personName}")
     }
 
     // ---------------------- Dữ liệu mẫu & tiện ích ----------------------
 
-    suspend fun ensureSystemCategories() {
-        ensureSystemCategory("Chuyển tiền", TransactionType.EXPENSE)
-        ensureSystemCategory("Nhận chuyển tiền", TransactionType.INCOME)
-    }
-
-    private suspend fun ensureSystemCategory(name: String, type: TransactionType): CategoryEntity {
-        categoryDao.getCategoryByNameAndType(name, type)?.let { return it }
-        val id = categoryDao.insertCategory(
-            CategoryEntity(
-                name = name,
-                type = type,
-                iconName = "SwapHoriz",
-                colorHex = "#607D8B",
-                isDefault = true,
-                isSystem = true
-            )
-        )
-        return CategoryEntity(
-            id = id,
-            name = name,
-            type = type,
-            iconName = "SwapHoriz",
-            colorHex = "#607D8B",
-            isDefault = true,
-            isSystem = true
-        )
-    }
-
-    suspend fun seedSampleDataIfEmpty() = db.withTransaction {
-        if (walletDao.getWalletCount() == 0) {
-            walletDao.insertWallet(
-                WalletEntity(name = "Tiền mặt", balance = 3_500_000.0, iconName = "Payments", colorHex = "#0E7C66")
-            )
-            walletDao.insertWallet(
-                WalletEntity(name = "Tài khoản Ngân hàng", balance = 25_800_000.0, iconName = "CreditCard", colorHex = "#1E88E5")
-            )
-            walletDao.insertWallet(
-                WalletEntity(name = "Ví MoMo", balance = 2_450_000.0, iconName = "AccountBalanceWallet", colorHex = "#D81B60")
-            )
-        }
-
-        if (categoryDao.getCategoryCount() == 0) {
-            categoryDao.insertAll(defaultCategories())
-        }
-
-        ensureSystemCategories()
-
-        if (transactionDao.getTransactionCount() == 0) {
-            val now = System.currentTimeMillis()
-            val dayMs = 24 * 60 * 60 * 1000L
-
-            val wallets = walletDao.getAllWalletsOnce()
-            val walletCash = wallets.find { it.name.contains("Tiền mặt") } ?: wallets.firstOrNull()
-            val walletBank = wallets.find { it.name.contains("Ngân hàng") } ?: wallets.firstOrNull()
-            val walletMomo = wallets.find { it.name.contains("MoMo") } ?: wallets.firstOrNull()
-
-            val categories = categoryDao.getAllCategoriesOnce()
-            val catAnUong = categories.find { it.name == "Ăn uống" } ?: categories.firstOrNull()
-            val catDiLai = categories.find { it.name.contains("Đi lại") } ?: categories.firstOrNull()
-            val catMuaSam = categories.find { it.name == "Mua sắm" } ?: categories.firstOrNull()
-            val catHoaDon = categories.find { it.name.contains("Hóa đơn") } ?: categories.firstOrNull()
-            val catGiaiTri = categories.find { it.name == "Giải trí" } ?: categories.firstOrNull()
-            val catYTe = categories.find { it.name.contains("Y tế") } ?: categories.firstOrNull()
-            val catLuong = categories.find { it.name == "Tiền lương" } ?: categories.firstOrNull()
-            val catThuong = categories.find { it.name.contains("Thưởng") } ?: categories.firstOrNull()
-
-            if (walletCash != null && walletBank != null && walletMomo != null &&
-                catAnUong != null && catDiLai != null && catMuaSam != null &&
-                catHoaDon != null && catGiaiTri != null && catYTe != null &&
-                catLuong != null && catThuong != null) {
-
-                val sampleTransactions = listOf(
-                    TransactionEntity(amount = 25_000_000.0, type = TransactionType.INCOME, categoryId = catLuong.id, walletId = walletBank.id, timestamp = now - 10 * dayMs, note = "Lương công ty"),
-                    TransactionEntity(amount = 3_500_000.0, type = TransactionType.INCOME, categoryId = catThuong.id, walletId = walletBank.id, timestamp = now - 5 * dayMs, note = "Thưởng KPI quý"),
-                    TransactionEntity(amount = 350_000.0, type = TransactionType.EXPENSE, categoryId = catAnUong.id, walletId = walletCash.id, timestamp = now - 1 * dayMs, note = "Nhà hàng Phố Ngon"),
-                    TransactionEntity(amount = 90_000.0, type = TransactionType.EXPENSE, categoryId = catDiLai.id, walletId = walletCash.id, timestamp = now - 2 * dayMs, note = "Cây xăng Petrolimex"),
-                    TransactionEntity(amount = 850_000.0, type = TransactionType.EXPENSE, categoryId = catHoaDon.id, walletId = walletBank.id, timestamp = now - 3 * dayMs, note = "Điện EVN & Internet"),
-                    TransactionEntity(amount = 620_000.0, type = TransactionType.EXPENSE, categoryId = catMuaSam.id, walletId = walletMomo.id, timestamp = now - 4 * dayMs, note = "Đồ thời trang Shopee"),
-                    TransactionEntity(amount = 240_000.0, type = TransactionType.EXPENSE, categoryId = catGiaiTri.id, walletId = walletMomo.id, timestamp = now - 6 * dayMs, note = "Vé xem phim CGV"),
-                    TransactionEntity(amount = 45_000.0, type = TransactionType.EXPENSE, categoryId = catAnUong.id, walletId = walletCash.id, timestamp = now, note = "Highlands Coffee"),
-                    TransactionEntity(amount = 320_000.0, type = TransactionType.EXPENSE, categoryId = catYTe.id, walletId = walletBank.id, timestamp = now - 7 * dayMs, note = "Nhà thuốc Pharmacity"),
-                    TransactionEntity(amount = 580_000.0, type = TransactionType.EXPENSE, categoryId = catMuaSam.id, walletId = walletMomo.id, timestamp = now - 8 * dayMs, note = "Thực phẩm WinMart")
-                )
-                sampleTransactions.forEach { transaction ->
-                    transactionDao.insertTransaction(transaction)
-                    adjustWalletForTransaction(transaction)
-                }
-
-                budgetDao.insertOrUpdateBudget(BudgetEntity(categoryId = catAnUong.id, limitAmount = 5_000_000.0))
-                budgetDao.insertOrUpdateBudget(BudgetEntity(categoryId = catMuaSam.id, limitAmount = 3_000_000.0))
-                budgetDao.insertOrUpdateBudget(BudgetEntity(categoryId = catHoaDon.id, limitAmount = 2_000_000.0))
-                budgetDao.insertOrUpdateBudget(BudgetEntity(categoryId = catGiaiTri.id, limitAmount = 1_500_000.0))
-
-                savingsGoalDao.insertGoal(
-                    SavingsGoalEntity(
-                        name = "Mua laptop mới",
-                        targetAmount = 25_000_000.0,
-                        savedAmount = 8_000_000.0,
-                        deadline = now + 120 * dayMs,
-                        iconName = "Laptop",
-                        colorHex = "#1E88E5"
-                    )
-                )
-                savingsGoalDao.insertGoal(
-                    SavingsGoalEntity(
-                        name = "Quỹ du lịch",
-                        targetAmount = 10_000_000.0,
-                        savedAmount = 2_500_000.0,
-                        deadline = now + 200 * dayMs,
-                        iconName = "Flight",
-                        colorHex = "#FF7043"
-                    )
-                )
-
-                recurringDao.insertRecurring(
-                    RecurringTransactionEntity(
-                        title = "Tiền trọ",
-                        amount = 3_500_000.0,
-                        type = TransactionType.EXPENSE,
-                        categoryId = catHoaDon.id,
-                        walletId = walletBank.id,
-                        note = "Tiền trọ hàng tháng",
-                        dayOfMonth = 5,
-                        lastAppliedAt = now
-                    )
-                )
-                recurringDao.insertRecurring(
-                    RecurringTransactionEntity(
-                        title = "Internet",
-                        amount = 220_000.0,
-                        type = TransactionType.EXPENSE,
-                        categoryId = catHoaDon.id,
-                        walletId = walletBank.id,
-                        note = "Cước Internet hàng tháng",
-                        dayOfMonth = 10,
-                        lastAppliedAt = now
-                    )
-                )
-
-                debtDao.insertDebt(
-                    DebtEntity(
-                        personName = "Minh",
-                        amount = 500_000.0,
-                        type = DebtType.LENT,
-                        dueDate = now + 10 * dayMs,
-                        note = "Cho vay tiền ăn trưa"
-                    )
-                )
-                debtDao.insertDebt(
-                    DebtEntity(
-                        personName = "Chị Lan",
-                        amount = 1_000_000.0,
-                        type = DebtType.BORROWED,
-                        dueDate = now + 20 * dayMs,
-                        note = "Vay mua quà tặng"
-                    )
-                )
-            }
+    /**
+     * Chỉ tạo dữ liệu mẫu khi cơ sở dữ liệu hoàn toàn mới. Không dựa vào số giao dịch,
+     * vì người dùng xóa hết giao dịch không có nghĩa là muốn nhận lại dữ liệu mẫu.
+     */
+    suspend fun seedSampleDataIfEmpty() {
+        db.withTransaction {
+            if (walletDao.getWalletCount() == 0 && categoryDao.getCategoryCount() == 0) insertSampleData()
         }
     }
 
-    /** Khôi phục dữ liệu mẫu (FR12 - khôi phục dữ liệu). */
+    /** Khôi phục dữ liệu mẫu (FR12). Xóa và tạo lại trong cùng một transaction. */
     suspend fun resetToSampleData() {
         db.withTransaction {
-            transactionDao.deleteAllTransactions()
-            budgetDao.deleteAllBudgets()
-            recurringDao.deleteAllRecurring()
-            savingsGoalDao.deleteAllGoals()
-            debtDao.deleteAllDebts()
-            walletDao.deleteAllWallets()
-            categoryDao.deleteAllCategories()
+            deleteEverything()
+            insertSampleData()
         }
-        seedSampleDataIfEmpty()
     }
 
-    private suspend fun adjustWalletForTransaction(transaction: TransactionEntity) {
-        walletDao.adjustBalance(transaction.walletId, applyAmount(transaction))
+    /** Xóa dữ liệu mẫu để bắt đầu dùng thật: chỉ giữ danh mục mặc định và một ví trống. */
+    suspend fun startFresh() {
+        db.withTransaction {
+            deleteEverything()
+            categoryDao.insertAll(SampleData.defaultCategories)
+            walletDao.insertWallet(WalletEntity(name = "Tiền mặt", iconName = "Payments", colorHex = "#0E7C66"))
+        }
     }
 
-    private fun defaultCategories(): List<CategoryEntity> = listOf(
-        CategoryEntity(id = 1, name = "Ăn uống", type = TransactionType.EXPENSE, iconName = "Restaurant", colorHex = "#FF7043", isDefault = true),
-        CategoryEntity(id = 2, name = "Đi lại / Xăng xe", type = TransactionType.EXPENSE, iconName = "DirectionsCar", colorHex = "#42A5F5", isDefault = true),
-        CategoryEntity(id = 3, name = "Mua sắm", type = TransactionType.EXPENSE, iconName = "ShoppingCart", colorHex = "#AB47BC", isDefault = true),
-        CategoryEntity(id = 4, name = "Hóa đơn & Tiện ích", type = TransactionType.EXPENSE, iconName = "ReceiptLong", colorHex = "#FFA726", isDefault = true),
-        CategoryEntity(id = 5, name = "Giải trí", type = TransactionType.EXPENSE, iconName = "SportsEsports", colorHex = "#EC407A", isDefault = true),
-        CategoryEntity(id = 6, name = "Y tế & Sức khỏe", type = TransactionType.EXPENSE, iconName = "LocalHospital", colorHex = "#26A69A", isDefault = true),
-        CategoryEntity(id = 7, name = "Tiền lương", type = TransactionType.INCOME, iconName = "Payments", colorHex = "#2E7D32", isDefault = true),
-        CategoryEntity(id = 8, name = "Thưởng & Quà", type = TransactionType.INCOME, iconName = "CardGiftcard", colorHex = "#66BB6A", isDefault = true),
-        CategoryEntity(id = 9, name = "Đầu tư / Lãi", type = TransactionType.INCOME, iconName = "TrendingUp", colorHex = "#26C6DA", isDefault = true)
+    private suspend fun insertSampleData() {
+        val now = System.currentTimeMillis()
+        categoryDao.insertAll(SampleData.defaultCategories)
+        SampleData.wallets.forEach { walletDao.insertWallet(it) }
+        SampleData.transactions(now).forEach { record(it) }
+        SampleData.budgets.forEach { budgetDao.insertOrUpdateBudget(it) }
+        SampleData.goals(now).forEach { savingsGoalDao.insertGoal(it) }
+        SampleData.recurring(now).forEach { recurringDao.insertRecurring(it) }
+        SampleData.debts(now).forEach { debtDao.insertDebt(it) }
+    }
+
+    private suspend fun deleteEverything() {
+        transactionDao.deleteAllTransactions()
+        budgetDao.deleteAllBudgets()
+        recurringDao.deleteAllRecurring()
+        savingsGoalDao.deleteAllGoals()
+        debtDao.deleteAllDebts()
+        walletDao.deleteAllWallets()
+        categoryDao.deleteAllCategories()
+    }
+
+    // ---------------------- Nội bộ ----------------------
+
+    /** Danh mục do ứng dụng tự quản lý cho các dòng tiền không phải thu/chi thật. */
+    private enum class SystemCategory(val label: String, val type: TransactionType, val iconName: String) {
+        TRANSFER_OUT("Chuyển tiền", TransactionType.EXPENSE, "SwapHoriz"),
+        TRANSFER_IN("Nhận chuyển tiền", TransactionType.INCOME, "SwapHoriz"),
+        SAVING_OUT("Nạp tiết kiệm", TransactionType.EXPENSE, "Savings"),
+        SAVING_IN("Rút tiết kiệm", TransactionType.INCOME, "Savings"),
+        LEND("Cho vay", TransactionType.EXPENSE, "Handshake"),
+        COLLECT("Thu nợ", TransactionType.INCOME, "Handshake"),
+        BORROW("Đi vay", TransactionType.INCOME, "Handshake"),
+        REPAY("Trả nợ", TransactionType.EXPENSE, "Handshake")
+    }
+
+    private suspend fun systemCategoryId(category: SystemCategory): Long =
+        categoryDao.getSystemCategory(category.label, category.type)?.id
+            ?: categoryDao.insertCategory(
+                CategoryEntity(
+                    name = category.label,
+                    type = category.type,
+                    iconName = category.iconName,
+                    colorHex = "#607D8B",
+                    isDefault = true,
+                    isSystem = true
+                )
+            )
+
+    private suspend fun recordInternal(
+        category: SystemCategory,
+        walletId: Long,
+        amount: Double,
+        note: String,
+        groupId: String? = null,
+        timestamp: Long = System.currentTimeMillis()
+    ) = record(
+        TransactionEntity(
+            amount = amount,
+            type = category.type,
+            categoryId = systemCategoryId(category),
+            walletId = walletId,
+            timestamp = timestamp,
+            note = note,
+            isTransfer = true,
+            transferGroupId = groupId
+        )
     )
 
-    private fun rollbackAmount(transaction: TransactionWithDetails): Double =
-        if (transaction.type == TransactionType.INCOME) -transaction.amount else transaction.amount
+    /** Điểm duy nhất ghi giao dịch mới, nên số dư ví luôn khớp với lịch sử. */
+    private suspend fun record(transaction: TransactionEntity) {
+        transactionDao.insertTransaction(transaction)
+        walletDao.adjustBalance(transaction.walletId, transaction.signedAmount())
+    }
 
-    private fun applyAmount(transaction: TransactionEntity): Double =
-        if (transaction.type == TransactionType.INCOME) transaction.amount else -transaction.amount
+    private fun TransactionEntity.signedAmount(): Double =
+        if (type == TransactionType.INCOME) amount else -amount
+
+    private suspend fun requireBalance(walletId: Long, amount: Double): WalletEntity {
+        val wallet = walletDao.getWalletById(walletId) ?: throw BusinessException("Không tìm thấy ví")
+        if (wallet.balance < amount) {
+            throw BusinessException("Số dư ví '${wallet.name}' không đủ (${Formatters.moneyWithUnit(wallet.balance)})")
+        }
+        return wallet
+    }
+
+    private fun requirePositive(amount: Double) {
+        if (amount <= 0) throw BusinessException("Số tiền phải lớn hơn 0")
+    }
 }

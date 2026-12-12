@@ -39,7 +39,7 @@ data class BudgetWithProgress(
         get() = if (limitAmount > 0) (currentSpent / limitAmount).toFloat().coerceIn(0f, 1.5f) else 0f
 
     val percentage: Int
-        get() = (progress * 100).toInt()
+        get() = if (limitAmount > 0) (currentSpent * 100 / limitAmount).toInt() else 0
 
     val isOverBudget: Boolean
         get() = currentSpent > limitAmount
